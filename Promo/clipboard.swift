@@ -1,72 +1,84 @@
-// Saves and restores the general pasteboard with all its items and types, so a promo take can put
-// your clipboard back afterwards. Pasteup then sees the same content as its newest clip and records nothing.
+// Saves and restores the general pasteboard, so a promo take can put your clipboard back afterwards.
 //
 //   clipboard save <file.plist>       Writes every item's types and data to a property list.
-//   clipboard restore <file.plist>    Puts them back on the pasteboard.
-//   clipboard clip <history folder>   Puts Pasteup's newest clip back on the pasteboard, from its stored blobs.
+//   clipboard restore <file.plist>    Puts them back on the pasteboard and checks that they read back the same.
+//
+// A type without data matters too: password managers mark a password as concealed that way, and without the marker
+// Pasteup would record it.
 import AppKit
+
+func fail(_ message: String) -> Never {
+	FileHandle.standardError.write(Data("clipboard: \(message)\n".utf8))
+	exit(1)
+}
+
+/// The items as a property list: each one is a list of types in order, with their data if they have any.
+func contents(of pasteboard: NSPasteboard) -> [[[String: Any]]] {
+	(pasteboard.pasteboardItems ?? []).map { item in
+		item.types.map { type in
+			var representation: [String: Any] = ["type": type.rawValue]
+			representation["data"] = item.data(forType: type)
+			return representation
+		}
+	}
+}
 
 let arguments = CommandLine.arguments
 guard arguments.count == 3 else {
-	FileHandle.standardError.write(Data("usage: clipboard save|restore <file.plist> | clipboard clip <history folder>\n".utf8))
-	exit(2)
+	fail("usage: clipboard save|restore <file.plist>")
 }
 let pasteboard = NSPasteboard.general
-
-func write(_ items: [[String: Data]]) {
-	let pasteboardItems = items.map { types in
-		let item = NSPasteboardItem()
-		for (type, data) in types {
-			item.setData(data, forType: NSPasteboard.PasteboardType(type))
-		}
-		return item
-	}
-	pasteboard.clearContents()
-	pasteboard.writeObjects(pasteboardItems)
-}
+let file = URL(filePath: arguments[2])
 
 switch arguments[1] {
 case "save":
-	let items: [[String: Data]] = (pasteboard.pasteboardItems ?? []).map { item in
-		Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type.rawValue, $0) } })
+	let items = contents(of: pasteboard)
+	guard items.isEmpty == (pasteboard.types ?? []).isEmpty, items.allSatisfy({ $0.contains { $0["data"] != nil } }) else {
+		fail("can't read your clipboard, so it couldn't be put back later")
 	}
 	let data = try PropertyListSerialization.data(fromPropertyList: items, format: .binary, options: 0)
-	try data.write(to: URL(filePath: arguments[2]))
+	// Only for you: the clipboard may hold a password.
+	guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+		fail("can't write \(file.path)")
+	}
 case "restore":
-	let data = try Data(contentsOf: URL(filePath: arguments[2]))
-	guard let items = try PropertyListSerialization.propertyList(from: data, format: nil) as? [[String: Data]] else {
-		FileHandle.standardError.write(Data("clipboard: \(arguments[2]) isn't a saved clipboard\n".utf8))
-		exit(1)
+	guard let items = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as? [[[String: Any]]] else {
+		fail("\(file.path) isn't a saved clipboard")
 	}
-	write(items)
-case "clip":
-	struct Representation: Decodable {
-		let type: String
-		let blobName: String
+	func type(of representation: [String: Any]) -> NSPasteboard.PasteboardType {
+		NSPasteboard.PasteboardType(representation["type"] as? String ?? "")
 	}
-	struct Item: Decodable {
-		let representations: [Representation]
+	pasteboard.clearContents()
+	if items.count == 1 {
+		// Declaring the types keeps their order. With an NSPasteboardItem, the pasteboard moves the types it derives.
+		pasteboard.declareTypes(items[0].map(type), owner: nil)
+		for representation in items[0] {
+			if let data = representation["data"] as? Data {
+				pasteboard.setData(data, forType: type(of: representation))
+			}
+		}
+	} else if !items.isEmpty {
+		pasteboard.writeObjects(items.map { representations in
+			let item = NSPasteboardItem()
+			for representation in representations {
+				item.setData(representation["data"] as? Data ?? Data(), forType: type(of: representation))
+			}
+			return item
+		})
 	}
-	struct Clip: Decodable {
-		let id: UUID
-		let items: [Item]
+	// The same types in the same order, with the saved data. A type saved without data may have some now, because
+	// the pasteboard derives text formats from others.
+	let restored = contents(of: pasteboard)
+	let matches = restored.count == items.count && zip(restored, items).allSatisfy { restoredItem, item in
+		restoredItem.map(type) == item.map(type) && zip(restoredItem, item).allSatisfy { restoredType, savedType in
+			savedType["data"] == nil || restoredType["data"] as? Data == savedType["data"] as? Data
+		}
 	}
-	struct History: Decodable {
-		let clips: [Clip]
+	guard matches else {
+		fail("the restored clipboard differs from the saved one")
 	}
-	let folder = URL(filePath: arguments[2], directoryHint: .isDirectory)
-	let history = try JSONDecoder().decode(History.self, from: Data(contentsOf: folder.appending(path: "history.json")))
-	guard let clip = history.clips.first else {
-		FileHandle.standardError.write(Data("clipboard: the history is empty\n".utf8))
-		exit(1)
-	}
-	let blobs = folder.appending(path: "blobs/\(clip.id.uuidString)", directoryHint: .isDirectory)
-	write(try clip.items.map { item in
-		Dictionary(uniqueKeysWithValues: try item.representations.map { ($0.type, try Data(contentsOf: blobs.appending(path: $0.blobName))) })
-	})
+	// The pasteboard server may still be reading the data when the process exits.
+	Thread.sleep(forTimeInterval: 0.5)
 default:
-	FileHandle.standardError.write(Data("clipboard: unknown command \(arguments[1])\n".utf8))
-	exit(2)
+	fail("unknown command \(arguments[1])")
 }
-// Some apps read pasteboard data lazily; give them a moment before the process exits.
-Thread.sleep(forTimeInterval: 0.5)

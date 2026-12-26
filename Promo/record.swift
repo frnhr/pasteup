@@ -1,14 +1,16 @@
-// Records one take of the Pasteup promo on the built-in display.
+// Records the Pasteup promo scenes and screenshots with real mouse and keyboard input. Run it through take.sh,
+// which prepares the demo data and the apps, and puts everything back afterwards.
 //
-//   record layout          Prints window bounds: the Team and On-call windows for stage-view.applescript,
-//                          then a wider window for building the documents with stage-numbers.applescript.
-//   record probe <folder>  Finds the tables without any input and saves the window captures it read.
-//   record take <folder>   Covers the display with a backdrop, finds the tables, then records the area with
-//                          ScreenCaptureKit while playing the storyboard with real mouse and keyboard events.
-//                          Writes raw.mov and events.json into the folder.
+//   record check                                    Fails if a permission is missing or the display doesn't fit.
+//   record release                                  Lets go of the mouse button and keys after a killed take.
+//   record layout                                   Prints the spreadsheet's window bounds, then the bounds of a
+//                                                   larger window for building the document.
+//   record hero <folder> <message.txt> <TextEdit pid>  Copies four values from the message into the spreadsheet.
+//   record arrange <folder>                         Reorders a clip and drags another one out to delete it.
+//   record stills <folder>                          Captures picker.png, saved.png and settings.png.
 //
-// Needs the Screen Recording and Accessibility permissions (granted to the terminal it runs from),
-// Numbers with Team.numbers and On-call rotation.numbers open, and Pasteup running with the ⌃⌘V hotkey.
+// The scenes write raw.mov and events.json into the folder. events.json also says what the caption bar shows and
+// when: nothing is ever drawn on top of the recording, so nobody can take a caption for a part of the app.
 import AppKit
 import Carbon.HIToolbox
 import ScreenCaptureKit
@@ -23,122 +25,184 @@ struct Failure: Error, CustomStringConvertible {
 
 // MARK: - Layout
 
-/// The recorded area is 1440 × 810 pt of the built-in display. Recorded at 2×, it scales to exactly 1920 × 1080.
+/// Everything is placed around the center of the visible frame, because that's where Pasteup opens its picker.
 /// All rects use global screen coordinates (origin at the top left of the main display) unless noted.
 struct Layout {
-	static let regionSize = CGSize(width: 1440, height: 810)
+	static let pickerSize = CGSize(width: 560, height: 440)
 
-	let displayID: CGDirectDisplayID
+	let displayID = CGMainDisplayID()
 	let display: CGRect
-	let region: CGRect
+	let visible: CGRect
 
 	init() throws {
-		var displayIDs = [CGDirectDisplayID](repeating: 0, count: 16)
-		var displayCount: UInt32 = 0
-		CGGetActiveDisplayList(16, &displayIDs, &displayCount)
-		guard let builtIn = displayIDs.prefix(Int(displayCount)).first(where: { CGDisplayIsBuiltin($0) != 0 }) else {
-			throw Failure("No built-in display is active.")
+		guard let screen = NSScreen.screens.first else {
+			throw Failure("No display is active.")
 		}
-		displayID = builtIn
-		display = CGDisplayBounds(builtIn)
-		guard display.width == Self.regionSize.width, display.height >= Self.regionSize.height else {
-			throw Failure("The built-in display is \(display.size) pt; the layout needs it 1440 pt wide and at least 810 pt tall.")
+		guard screen.backingScaleFactor == 2 else {
+			throw Failure("The main display isn't a Retina display; the recording would be blurry.")
 		}
-		region = CGRect(
-			x: display.minX,
-			y: display.minY + (display.height - Self.regionSize.height) / 2,
-			width: Self.regionSize.width,
-			height: Self.regionSize.height
+		display = CGDisplayBounds(displayID)
+		visible = CGRect(
+			x: screen.visibleFrame.minX,
+			y: screen.frame.maxY - screen.visibleFrame.maxY,
+			width: screen.visibleFrame.width,
+			height: screen.visibleFrame.height
 		)
+		for (name, rect) in [("recorded area", heroRegion), ("spreadsheet", sheetWindow), ("pointer's resting place", CGRect(origin: restPoint, size: .zero))]
+		where !visible.contains(rect) {
+			throw Failure("The \(name) \(rect) doesn't fit the visible part of the main display, \(visible).")
+		}
 	}
 
-	var teamWindow: CGRect { global(CGRect(x: 75, y: 145, width: 470, height: 520)) }
-	var onCallWindow: CGRect { global(CGRect(x: 585, y: 270, width: 780, height: 270)) }
-	/// Wide enough that Numbers never scrolls while building the documents, even with its inspector open.
-	var buildWindow: CGRect { global(CGRect(x: 60, y: 60, width: 1320, height: 640)) }
-	/// Where the pointer waits while the picker is in use: below the picker, left of the keycap overlays.
-	var restPoint: CGPoint { global(CGPoint(x: 560, y: 712)) }
-
-	func global(_ rect: CGRect) -> CGRect {
-		rect.offsetBy(dx: region.minX, dy: region.minY)
+	private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+		CGRect(x: visible.midX.rounded() + x, y: visible.midY.rounded() + y, width: width, height: height)
 	}
 
-	func global(_ point: CGPoint) -> CGPoint {
-		CGPoint(x: point.x + region.minX, y: point.y + region.minY)
-	}
+	var picker: CGRect { around(-280, -220, 560, 440) }
 
-	func local(_ rect: CGRect) -> CGRect {
-		rect.offsetBy(dx: -region.minX, dy: -region.minY)
-	}
+	/// The 16:9 area recorded for the hero scene. compose.sh crops it for the README animation and for the videos.
+	var heroRegion: CGRect { around(-640, -312, 1280, 720) }
+	/// Wider than the picker, so its window buttons stay visible next to it.
+	var noteWindow: CGRect { around(-360, -228, 720, 324) }
+	/// The table starts just below the picker, so the row being filled is always visible.
+	var sheetWindow: CGRect { around(-390, 106, 780, 320) }
+	/// Room for Numbers' toolbar and inspector while the document is built.
+	var buildWindow: CGRect { around(-660, -400, 1320, 760) }
+	/// Where the pointer waits during the pastes: below the spreadsheet, outside every crop.
+	var restPoint: CGPoint { around(0, 450, 0, 0).origin }
 
-	/// The display-local rect that ScreenCaptureKit records.
-	var sourceRect: CGRect {
-		region.offsetBy(dx: -display.minX, dy: -display.minY)
+	/// More room on the right, for the "Release to delete" badge next to the pointer.
+	var arrangeRegion: CGRect { around(-330, -240, 800, 480) }
+
+	/// A row of the picker (0-based), from PickerView: a 44 pt header, a divider and 6 pt of padding,
+	/// then rows of 44 pt with 2 pt between them.
+	func pickerRow(_ index: Int) -> CGRect {
+		CGRect(x: picker.minX + 6, y: picker.minY + 51 + CGFloat(index) * 46, width: picker.width - 12, height: 44)
 	}
 }
 
 // MARK: - Input
 
+func pause(_ seconds: Double) async {
+	try? await Task.sleep(for: .seconds(seconds))
+}
+
+func ease(_ progress: Double) -> Double {
+	progress < 0.5 ? 4 * pow(progress, 3) : 1 - pow(-2 * progress + 2, 3) / 2
+}
+
 /// Real mouse and keyboard events, posted where the hardware's would be.
+@MainActor
 enum Input {
-	static let source = CGEventSource(stateID: .hidSystemState)
+	struct Modifier {
+		let keyCode: Int
+		let flag: CGEventFlags
+	}
+
+	static let command = Modifier(keyCode: kVK_Command, flag: .maskCommand)
+	static let control = Modifier(keyCode: kVK_Control, flag: .maskControl)
+
+	private static let source = CGEventSource(stateID: .hidSystemState)
+	private static var lastPosted: CGPoint?
 
 	static var pointer: CGPoint {
 		CGEvent(source: nil)?.location ?? .zero
 	}
 
-	/// Moves the pointer along an eased, slightly curved path, like a hand would.
-	static func move(to target: CGPoint, duration: Double) async {
+	/// Someone else moving the mouse would send the next click or drag to the wrong place.
+	static func checkUntouched() throws {
+		guard let lastPosted else { return }
+		let pointer = pointer
+		guard hypot(pointer.x - lastPosted.x, pointer.y - lastPosted.y) <= 3 else {
+			throw Failure("The mouse was moved during the take: it's at \(pointer), not at \(lastPosted).")
+		}
+	}
+
+	private static func post(_ type: CGEventType, at point: CGPoint) {
+		let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+		if type != .mouseMoved {
+			event?.setIntegerValueField(.mouseEventClickState, value: 1)
+		}
+		event?.post(tap: .cghidEventTap)
+		lastPosted = point
+	}
+
+	/// Follows a path from the pointer to `target`, on the clock, so the duration doesn't drift.
+	private static func follow(_ type: CGEventType, to target: CGPoint, duration: Double, arc: CGFloat) async {
 		let start = pointer
 		let distance = hypot(target.x - start.x, target.y - start.y)
 		let normal = distance > 0 ? CGPoint(x: -(target.y - start.y) / distance, y: (target.x - start.x) / distance) : .zero
-		let arc = min(36, distance * 0.07)
-		let steps = max(1, Int(duration * 120))
-		for step in 1...steps {
-			let progress = Double(step) / Double(steps)
-			let eased = progress < 0.5 ? 4 * pow(progress, 3) : 1 - pow(-2 * progress + 2, 3) / 2
+		let began = CACurrentMediaTime()
+		while true {
+			let progress = min(1, (CACurrentMediaTime() - began) / duration)
+			let eased = ease(progress)
 			let bulge = sin(progress * .pi) * arc
-			let point = CGPoint(
+			post(type, at: CGPoint(
 				x: start.x + (target.x - start.x) * eased + normal.x * bulge,
 				y: start.y + (target.y - start.y) * eased + normal.y * bulge
-			)
-			CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?
-				.post(tap: .cghidEventTap)
-			try? await Task.sleep(for: .seconds(duration / Double(steps)))
+			))
+			if progress >= 1 { break }
+			await pause(1.0 / 120)
+		}
+		// The window server moves the pointer a moment after the event is posted.
+		for _ in 0..<60 {
+			let pointer = pointer
+			if hypot(pointer.x - target.x, pointer.y - target.y) <= 1 { return }
+			await pause(0.005)
 		}
 	}
 
-	static func click(at point: CGPoint) async {
-		for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-			let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
-			event?.setIntegerValueField(.mouseEventClickState, value: 1)
-			event?.post(tap: .cghidEventTap)
-			try? await Task.sleep(for: .milliseconds(70))
-		}
+	/// Moves the pointer along a slightly curved path, like a hand would.
+	static func move(to target: CGPoint, duration: Double) async throws {
+		try checkUntouched()
+		let start = pointer
+		await follow(.mouseMoved, to: target, duration: duration, arc: min(30, hypot(target.x - start.x, target.y - start.y) * 0.06))
+	}
+
+	static func mouseDown() throws {
+		try checkUntouched()
+		post(.leftMouseDown, at: lastPosted ?? pointer)
+	}
+
+	static func drag(to target: CGPoint, duration: Double) async {
+		await follow(.leftMouseDragged, to: target, duration: duration, arc: 0)
+	}
+
+	static func mouseUp() {
+		post(.leftMouseUp, at: lastPosted ?? pointer)
+	}
+
+	static func click() async throws {
+		try mouseDown()
+		await pause(0.07)
+		mouseUp()
 	}
 
 	/// Presses a key with modifiers, holding the modifier keys down around it like a person does.
-	static func press(_ keyCode: Int, modifiers: [(keyCode: Int, flag: CGEventFlags)] = []) async {
+	static func press(_ keyCode: Int, modifiers: [Modifier] = []) async {
 		var flags: CGEventFlags = []
 		for modifier in modifiers {
 			flags.insert(modifier.flag)
 			post(modifier.keyCode, down: true, flags: flags)
 		}
 		post(keyCode, down: true, flags: flags)
-		try? await Task.sleep(for: .milliseconds(50))
+		await pause(0.05)
 		post(keyCode, down: false, flags: flags)
 		for modifier in modifiers.reversed() {
 			flags.remove(modifier.flag)
 			post(modifier.keyCode, down: false, flags: flags)
 		}
-		try? await Task.sleep(for: .milliseconds(30))
 	}
 
-	static func scroll(at point: CGPoint, vertical: Int32, horizontal: Int32) {
-		CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?
-			.post(tap: .cghidEventTap)
-		let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: vertical, wheel2: horizontal, wheel3: 0)
-		event?.post(tap: .cghidEventTap)
+	/// Lets go of everything a scene may be holding down when it's interrupted.
+	static func release() {
+		if CGEventSource.buttonState(.combinedSessionState, button: .left) {
+			post(.leftMouseUp, at: pointer)
+		}
+		for keyCode in [kVK_ANSI_V, kVK_ANSI_C, kVK_Command, kVK_Control]
+		where CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(keyCode)) {
+			post(keyCode, down: false, flags: [])
+		}
 	}
 
 	private static func post(_ keyCode: Int, down: Bool, flags: CGEventFlags) {
@@ -146,85 +210,235 @@ enum Input {
 		event?.flags = flags
 		event?.post(tap: .cghidEventTap)
 	}
-
-	static let command = (keyCode: kVK_Command, flag: CGEventFlags.maskCommand)
-	static let control = (keyCode: kVK_Control, flag: CGEventFlags.maskControl)
 }
 
-func pause(_ seconds: Double) async {
-	try? await Task.sleep(for: .seconds(seconds))
-}
-
-// MARK: - Windows and tables
+// MARK: - Windows and accessibility
 
 struct WindowInfo {
 	let id: CGWindowID
+	let pid: pid_t
+	let owner: String
+	let layer: Int
+	let title: String
 	let frame: CGRect
-}
 
-func onScreenWindows(owner: String) -> [[String: Any]] {
-	let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-	return windows.filter { $0[kCGWindowOwnerName as String] as? String == owner }
-}
-
-func numbersWindow(titled prefix: String) throws -> WindowInfo {
-	for window in onScreenWindows(owner: "Numbers") where (window[kCGWindowName as String] as? String ?? "").hasPrefix(prefix) {
-		let bounds = window[kCGWindowBounds as String] as! CFDictionary
-		return WindowInfo(id: window[kCGWindowNumber as String] as! CGWindowID, frame: CGRect(dictionaryRepresentation: bounds)!)
-	}
-	throw Failure("No on-screen Numbers window titled \(prefix)….")
-}
-
-var pickerIsOpen: Bool {
-	onScreenWindows(owner: "Pasteup").contains { $0[kCGWindowLayer as String] as? Int == 3 }
-}
-
-func waitForPicker(open: Bool) async throws {
-	for _ in 0..<75 where pickerIsOpen != open {
-		await pause(0.02)
-	}
-	guard pickerIsOpen == open else {
-		throw Failure("The Pasteup picker didn't \(open ? "open" : "close") within 1.5 s.")
+	/// The windows on screen, front to back.
+	static func onScreen() -> [WindowInfo] {
+		let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+		return windows.compactMap { window in
+			guard let id = window[kCGWindowNumber as String] as? CGWindowID,
+			      let pid = window[kCGWindowOwnerPID as String] as? pid_t,
+			      let layer = window[kCGWindowLayer as String] as? Int,
+			      let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+			      let frame = CGRect(dictionaryRepresentation: bounds)
+			else { return nil }
+			let owner = window[kCGWindowOwnerName as String] as? String ?? ""
+			return WindowInfo(id: id, pid: pid, owner: owner, layer: layer, title: window[kCGWindowName as String] as? String ?? "", frame: frame)
+		}
 	}
 }
 
-struct TableGeometry {
-	/// Top left corner of the first cell.
-	let origin: CGPoint
-	let columnWidths: [CGFloat]
-	let rowHeight: CGFloat
+/// The parts of the Accessibility API the scenes need.
+struct Element {
+	let element: AXUIElement
 
-	func cell(row: Int, column: Int) -> CGRect {
-		CGRect(
-			x: origin.x + columnWidths.prefix(column).reduce(0, +),
-			y: origin.y + CGFloat(row) * rowHeight,
-			width: columnWidths[column],
-			height: rowHeight
+	init(_ element: AXUIElement) {
+		self.element = element
+	}
+
+	init(pid: pid_t) {
+		element = AXUIElementCreateApplication(pid)
+	}
+
+	func value(_ attribute: String) -> CFTypeRef? {
+		var value: CFTypeRef?
+		return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value : nil
+	}
+
+	func string(_ attribute: String) -> String? {
+		value(attribute) as? String
+	}
+
+	func child(_ attribute: String) -> Element? {
+		guard let value = value(attribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+		return Element(value as! AXUIElement)
+	}
+
+	var children: [Element] {
+		(value(kAXChildrenAttribute) as? [AXUIElement] ?? []).map(Element.init)
+	}
+
+	func first(where matches: (Element) -> Bool) -> Element? {
+		if matches(self) { return self }
+		for child in children {
+			if let match = child.first(where: matches) { return match }
+		}
+		return nil
+	}
+
+	func set(_ attribute: String, to value: CFTypeRef) throws {
+		let result = AXUIElementSetAttributeValue(element, attribute as CFString, value)
+		guard result == .success else {
+			throw Failure("Setting \(attribute) through Accessibility failed (\(result.rawValue)).")
+		}
+	}
+
+	var frame: CGRect? {
+		guard let position = value(kAXPositionAttribute), let size = value(kAXSizeAttribute) else { return nil }
+		var frame = CGRect.zero
+		AXValueGetValue(position as! AXValue, .cgPoint, &frame.origin)
+		AXValueGetValue(size as! AXValue, .cgSize, &frame.size)
+		return frame
+	}
+
+	func setFrame(_ frame: CGRect) throws {
+		var frame = frame
+		try set(kAXPositionAttribute, to: AXValueCreate(.cgPoint, &frame.origin)!)
+		try set(kAXSizeAttribute, to: AXValueCreate(.cgSize, &frame.size)!)
+	}
+
+	/// Where a range of the text is on screen.
+	func bounds(of range: NSRange) throws -> CGRect {
+		var textRange = CFRange(location: range.location, length: range.length)
+		var value: CFTypeRef?
+		let result = AXUIElementCopyParameterizedAttributeValue(
+			element, kAXBoundsForRangeParameterizedAttribute as CFString, AXValueCreate(.cfRange, &textRange)!, &value
 		)
+		guard result == .success, let value else {
+			throw Failure("Accessibility doesn't say where the text is (\(result.rawValue)).")
+		}
+		var bounds = CGRect.zero
+		AXValueGetValue(value as! AXValue, .cgRect, &bounds)
+		return bounds
 	}
 }
+
+@MainActor
+func requireFrontmost(_ pid: pid_t) throws {
+	guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier == pid else {
+		throw Failure("\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "Another app") came to the front during the take.")
+	}
+}
+
+/// Clicks would go to the wrong app if another window covers the point.
+@MainActor
+func requireWindow(of pid: pid_t, at point: CGPoint) throws {
+	let window = WindowInfo.onScreen().first { $0.layer == 0 && $0.frame.contains(point) }
+	guard let window, window.pid == pid else {
+		throw Failure("A window of \(window?.owner ?? "nobody") is in front at \(point).")
+	}
+}
+
+@MainActor
+func bringToFront(_ pid: pid_t, window title: String) async throws {
+	let app = Element(pid: pid)
+	try app.set(kAXFrontmostAttribute, to: kCFBooleanTrue)
+	guard let window = (app.value(kAXWindowsAttribute) as? [AXUIElement] ?? []).map(Element.init)
+		.first(where: { $0.string(kAXTitleAttribute)?.hasPrefix(title) == true })
+	else {
+		throw Failure("There's no window titled \(title)….")
+	}
+	// Windows of different processes are ordered independently, so the backdrop may still land on top. Try again then.
+	func isInFront() -> Bool {
+		WindowInfo.onScreen().first { $0.layer == 0 && $0.frame.width > 100 }.map { $0.pid == pid && $0.title.hasPrefix(title) } == true
+			&& NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+	}
+	for _ in 0..<20 {
+		AXUIElementPerformAction(window.element, kAXRaiseAction as CFString)
+		await pause(0.15)
+		if isInFront() { return }
+	}
+	throw Failure("\(title)… didn't come to the front.")
+}
+
+func onlyInstance(of bundleID: String) throws -> pid_t {
+	let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+	guard let app = running.first, running.count == 1 else {
+		throw Failure("Expected one running \(bundleID), found \(running.count).")
+	}
+	return app.processIdentifier
+}
+
+// MARK: - Picker
+
+@MainActor
+struct Picker {
+	let pid: pid_t
+	let layout: Layout
+
+	init(layout: Layout) throws {
+		pid = try onlyInstance(of: "com.franhrzenjak.pasteup")
+		self.layout = layout
+	}
+
+	/// Pasteup's only floating window.
+	var window: WindowInfo? {
+		WindowInfo.onScreen().first { $0.pid == pid && $0.layer == Int(CGWindowLevelForKey(.floatingWindow)) }
+	}
+
+	func open() async throws {
+		guard window == nil else {
+			throw Failure("The picker is already open.")
+		}
+		await Input.press(kVK_ANSI_V, modifiers: [Input.control, Input.command])
+		for _ in 0..<75 where window == nil {
+			await pause(0.02)
+		}
+		guard let window else {
+			throw Failure("The picker didn't open within 1.5 s.")
+		}
+		let expected = layout.picker
+		guard abs(window.frame.minX - expected.minX) <= 1, abs(window.frame.minY - expected.minY) <= 1, window.frame.size == expected.size else {
+			throw Failure("The picker opened at \(window.frame), expected \(expected).")
+		}
+	}
+
+	/// Presses a key that acts on the picker. Without the picker, the key would go to the app behind it.
+	func press(_ keyCode: Int) async throws {
+		guard window != nil else {
+			throw Failure("The picker isn't open.")
+		}
+		await Input.press(keyCode)
+	}
+
+	func waitUntilClosed() async throws {
+		for _ in 0..<75 where window != nil {
+			await pause(0.02)
+		}
+		guard window == nil else {
+			throw Failure("The picker didn't close within 1.5 s.")
+		}
+	}
+}
+
+// MARK: - Table
 
 /// Captures a window at 2× without the pointer.
 func capture(_ window: WindowInfo) async throws -> CGImage {
 	let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
 	guard let scWindow = content.windows.first(where: { $0.windowID == window.id }) else {
-		throw Failure("ScreenCaptureKit can't see window \(window.id).")
+		throw Failure("ScreenCaptureKit can't see the window \(window.title).")
 	}
 	let configuration = SCStreamConfiguration()
 	configuration.width = Int(window.frame.width * 2)
 	configuration.height = Int(window.frame.height * 2)
 	configuration.showsCursor = false
+	configuration.ignoreShadowsSingleWindow = true
 	return try await SCScreenshotManager.captureImage(
 		contentFilter: SCContentFilter(desktopIndependentWindow: scWindow),
 		configuration: configuration
 	)
 }
 
-/// Finds a table by its header row, the only large area with the header fill: about 190, 192, 191 once the
+/// Finds a table's header row, the only large area with the header fill: about 190, 192, 191 once the
 /// Display P3 capture is drawn into an sRGB context (Numbers' gray is 201, 203, 202 in sRGB per NSColor).
 /// Numbers doesn't expose table cells through Accessibility, so this reads the window's pixels.
-/// Only long horizontal runs of the fill count: antialiased text has pixels of the same gray, but in short runs.
-func findTable(in window: WindowInfo, image: CGImage, columnWidths: [CGFloat], rowHeight: CGFloat) throws -> TableGeometry {
+/// Only long horizontal runs of the fill count, because antialiased text has pixels of the same gray in short runs,
+/// and only where they cover most of the table's width, because Numbers marks the selected column with a similar gray.
+/// The capture is saved in `folder`, to see what went wrong if this fails.
+func findHeader(in window: WindowInfo, size expected: CGSize, savingTo folder: URL) async throws -> CGRect {
+	let image = try await capture(window)
+	try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: folder.appending(path: "table.png"))
 	let width = image.width
 	let height = image.height
 	let context = CGContext(
@@ -246,23 +460,30 @@ func findTable(in window: WindowInfo, image: CGImage, columnWidths: [CGFloat], r
 	var minX = Int.max, minY = Int.max, maxX = Int.min, maxY = Int.min
 	for row in Int(60 * scale)..<(height - edge) {
 		var runStart = -1
+		var covered = 0
+		var rowMinX = Int.max, rowMaxX = Int.min
 		for column in edge...(width - edge) {
 			let matches = column < width - edge && isHeaderFill((row * width + column) * 4)
 			if matches, runStart < 0 {
 				runStart = column
 			} else if !matches, runStart >= 0 {
 				if column - runStart >= minimumRun {
-					minX = min(minX, runStart)
-					maxX = max(maxX, column - 1)
-					minY = min(minY, row)
-					maxY = max(maxY, row)
+					covered += column - runStart
+					rowMinX = min(rowMinX, runStart)
+					rowMaxX = max(rowMaxX, column - 1)
 				}
 				runStart = -1
 			}
 		}
+		if CGFloat(covered) >= expected.width * scale / 2 {
+			minX = min(minX, rowMinX)
+			maxX = max(maxX, rowMaxX)
+			minY = min(minY, row)
+			maxY = max(maxY, row)
+		}
 	}
 	guard minX <= maxX else {
-		throw Failure("No table header found in window \(window.id).")
+		throw Failure("No table header found in \(window.title).")
 	}
 	let header = CGRect(
 		x: window.frame.minX + CGFloat(minX) / scale,
@@ -270,32 +491,17 @@ func findTable(in window: WindowInfo, image: CGImage, columnWidths: [CGFloat], r
 		width: CGFloat(maxX - minX + 1) / scale,
 		height: CGFloat(maxY - minY + 1) / scale
 	)
-	let expectedWidth = columnWidths.reduce(0, +)
-	guard abs(header.width - expectedWidth) <= 4, abs(header.height - rowHeight) <= 4 else {
-		throw Failure("The header found in window \(window.id) is \(header.size); expected \(expectedWidth) × \(rowHeight).")
+	guard abs(header.width - expected.width) <= 4, abs(header.height - expected.height) <= 4 else {
+		throw Failure("The table header in \(window.title) is \(header.size); expected \(expected).")
 	}
-	return TableGeometry(origin: header.origin, columnWidths: columnWidths, rowHeight: rowHeight)
-}
-
-let teamColumns: [CGFloat] = [170, 110, 110]
-let onCallColumns: [CGFloat] = [100, 120, 120, 120, 120, 120]
-
-/// Raises a window, clears its selection and scrolls it to the top left, so the take starts from a clean view.
-func prepare(_ window: WindowInfo) async {
-	await Input.move(to: CGPoint(x: window.frame.midX, y: window.frame.minY + 14), duration: 0.2)
-	await Input.click(at: Input.pointer)
-	await pause(0.2)
-	await Input.press(kVK_Escape)
-	await Input.press(kVK_Escape)
-	for _ in 0..<6 {
-		Input.scroll(at: CGPoint(x: window.frame.midX, y: window.frame.midY), vertical: 400, horizontal: 0)
-		await pause(0.03)
-	}
+	return header
 }
 
 // MARK: - Recording
 
-/// Records an area of a display to a movie file with ScreenCaptureKit.
+/// Records an area of the main display to a movie file with ScreenCaptureKit, without the other apps' windows.
+/// It excludes them instead of including only the demo apps, because then macOS would mark the windows as shared
+/// and replace their red, yellow and green buttons.
 final class Recorder: NSObject, SCRecordingOutputDelegate, @unchecked Sendable {
 	private var stream: SCStream?
 	private var started: CheckedContinuation<Void, Error>?
@@ -303,21 +509,25 @@ final class Recorder: NSObject, SCRecordingOutputDelegate, @unchecked Sendable {
 	/// When the first frame was recorded, on the `CACurrentMediaTime` clock.
 	private(set) var startTime: Double = 0
 
-	func start(displayID: CGDirectDisplayID, sourceRect: CGRect, to url: URL) async throws {
-		let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-		guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
-			throw Failure("ScreenCaptureKit can't see display \(displayID).")
+	func start(layout: Layout, region: CGRect, pids: [pid_t], to url: URL) async throws {
+		let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+		guard let display = content.displays.first(where: { $0.displayID == layout.displayID }) else {
+			throw Failure("ScreenCaptureKit can't see the main display.")
 		}
+		// Not another process of a demo app, like your own TextEdit: its windows are behind the backdrop anyway.
+		let demoApps = Set(pids.compactMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
+		let others = content.applications.filter { !pids.contains($0.processID) && !demoApps.contains($0.bundleIdentifier) }
 		let configuration = SCStreamConfiguration()
-		configuration.sourceRect = sourceRect
-		configuration.width = Int(sourceRect.width * 2)
-		configuration.height = Int(sourceRect.height * 2)
+		configuration.sourceRect = region.offsetBy(dx: -layout.display.minX, dy: -layout.display.minY)
+		configuration.width = Int(region.width * 2)
+		configuration.height = Int(region.height * 2)
 		configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
 		configuration.showsCursor = true
-		configuration.showMouseClicks = true
 		configuration.queueDepth = 8
-		let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: configuration, delegate: nil)
+		let filter = SCContentFilter(display: display, excludingApplications: others, exceptingWindows: [])
+		let stream = SCStream(filter: filter, configuration: configuration, delegate: nil)
 
+		try? FileManager.default.removeItem(at: url)
 		let outputConfiguration = SCRecordingOutputConfiguration()
 		outputConfiguration.outputURL = url
 		outputConfiguration.outputFileType = .mov
@@ -378,218 +588,451 @@ final class Recorder: NSObject, SCRecordingOutputDelegate, @unchecked Sendable {
 	}
 }
 
-// MARK: - Events
-
-/// What happened when, for the overlays. Times are seconds since the first recorded frame,
-/// rects are in points relative to the recorded area.
+/// What the caption bar shows and when. Times are seconds since the first recorded frame.
 struct Event: Codable {
 	enum Kind: String, Codable {
-		case keys, copy, paste, done
+		/// The first and the last moment of the scene; the recording has some margin around them.
+		case start, end
+		/// The caption changes to `caption`; the part in `dimmed`, before or after it, is shown in gray.
+		case caption
+		/// The keys shown in the bar change to `keys`. Each string is one key or shortcut.
+		case keys
+		/// The key or shortcut `pressed` lights up.
+		case press
 	}
 
 	let time: Double
 	let kind: Kind
-	var label: String?
-	var number: Int?
-	var rect: CGRect?
+	var caption: String?
+	var dimmedBefore: String?
+	var dimmedAfter: String?
+	var keys: [String]?
+	var pressed: String?
 }
 
-struct TakeLog: Codable {
-	let regionSize: CGSize
-	var events: [Event] = []
+/// Runs a scene against the clock and logs its events. Scene times are seconds since the scene started.
+@MainActor
+final class Scene {
+	private let recorder = Recorder()
+	private var origin = 0.0
+	private var events: [Event] = []
+	private var worstDelay = 0.0
+	private var region = CGRect.zero
+	private var pids: [pid_t] = []
+
+	/// Records `play` and writes raw.mov and events.json into the folder.
+	func record(layout: Layout, region: CGRect, pids: [pid_t], into folder: URL, play: (Scene) async throws -> Void) async throws {
+		self.region = region
+		self.pids = pids
+		try requireNoOtherWindows()
+		try await recorder.start(layout: layout, region: region, pids: pids, to: folder.appending(path: "raw.mov"))
+		origin = CACurrentMediaTime() + 0.5
+		do {
+			try await wait(until: 0)
+			log(.start)
+			try await play(self)
+			log(.end)
+			await pause(0.3)
+			try requireNoOtherWindows()
+		} catch {
+			// The failure of the scene is the one to report.
+			try? await recorder.stop()
+			throw error
+		}
+		try await recorder.stop()
+
+		guard worstDelay < 0.3 else {
+			throw Failure(String(format: "The take ran up to %.2f s late, so its timing is off. Try again.", worstDelay))
+		}
+		let encoder = JSONEncoder()
+		encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+		try encoder.encode(events).write(to: folder.appending(path: "events.json"))
+		print(String(format: "record: %.1f s, at most %.2f s late", CACurrentMediaTime() - origin - 0.3, worstDelay))
+	}
+
+	/// A notification or another app's panel above the demo windows could be recorded, or take a click.
+	private func requireNoOtherWindows() throws {
+		let other = WindowInfo.onScreen().first {
+			$0.layer > 0 && !pids.contains($0.pid) && !["Window Server", "Dock"].contains($0.owner) && $0.frame.intersects(region)
+		}
+		if let other {
+			throw Failure("A window of \(other.owner) is in the recorded area.")
+		}
+	}
+
+	func wait(until time: Double) async throws {
+		try requireNoOtherWindows()
+		let remaining = origin + time - CACurrentMediaTime()
+		if remaining > 0 {
+			await pause(remaining)
+		} else {
+			worstDelay = max(worstDelay, -remaining)
+		}
+	}
+
+	func caption(_ text: String, dimmedBefore: String? = nil, dimmedAfter: String? = nil) {
+		log(.caption) { $0.caption = text; $0.dimmedBefore = dimmedBefore; $0.dimmedAfter = dimmedAfter }
+	}
+
+	func keys(_ keys: [String]) {
+		log(.keys) { $0.keys = keys }
+	}
+
+	func pressed(_ key: String) {
+		log(.press) { $0.pressed = key }
+	}
+
+	private func log(_ kind: Event.Kind, _ fill: (inout Event) -> Void = { _ in }) {
+		var event = Event(time: CACurrentMediaTime() - recorder.startTime, kind: kind)
+		fill(&event)
+		events.append(event)
+	}
 }
 
 // MARK: - Backdrop
 
-/// A plain gradient behind the two windows, covering whatever else is on the display.
-final class BackdropView: NSView {
-	override func draw(_ dirtyRect: NSRect) {
-		let gradient = NSGradient(
-			starting: NSColor(srgbRed: 0.95, green: 0.96, blue: 0.99, alpha: 1),
-			ending: NSColor(srgbRed: 0.83, green: 0.87, blue: 0.97, alpha: 1)
-		)!
-		gradient.draw(in: bounds, angle: -90)
-	}
-}
-
+/// A plain light surface behind the demo windows, covering whatever else is on the display.
 @MainActor
-func showBackdrop(displayID: CGDirectDisplayID) throws -> NSWindow {
-	guard let screen = NSScreen.screens.first(where: {
-		($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID
-	}) else {
-		throw Failure("No NSScreen for display \(displayID).")
+func showBackdrop() async throws -> NSWindow {
+	guard let screen = NSScreen.screens.first else {
+		throw Failure("No display is active.")
 	}
 	let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
-	window.contentView = BackdropView()
-	window.ignoresMouseEvents = true
+	window.backgroundColor = NSColor(srgbRed: 0.875, green: 0.902, blue: 0.953, alpha: 1)
 	window.isReleasedWhenClosed = false
 	window.setFrame(screen.frame, display: true)
 	window.orderFrontRegardless()
+	await pause(0.5)
 	return window
 }
 
-// MARK: - Take
+/// Makes this process frontmost, so no key press of a scene without other apps can reach yours.
+@MainActor
+func bringSelfToFront() async throws {
+	NSApp.activate(ignoringOtherApps: true)
+	for _ in 0..<50 where NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid() {
+		await pause(0.05)
+	}
+	try requireFrontmost(getpid())
+}
 
-/// Data rows (1-based, after the header) of the available people, copied in this order: Ana, Priya, Tom, Kenji, Sofia.
-let copiedRows = [1, 3, 4, 6, 8]
+// MARK: - Hero scene
 
-/// Clicks toward the right end of a cell, so the pointer doesn't cover the name.
-func clickPoint(_ cell: CGRect) -> CGPoint {
-	CGPoint(x: cell.maxX - 26, y: cell.midY + 3)
+/// The four values, in the order they're copied and pasted.
+let copiedValues = ["Ada Lovelace", "ada@example.com", "+44 20 7946 0958", "221B Baker Street, London"]
+
+@MainActor
+func recordHero(into folder: URL, message: String, textEdit: pid_t) async throws {
+	let layout = try Layout()
+	let picker = try Picker(layout: layout)
+	let numbers = try onlyInstance(of: "com.apple.iWork.Numbers")
+	let backdrop = try await showBackdrop()
+	defer { backdrop.orderOut(nil) }
+
+	try await bringToFront(numbers, window: "Guest list")
+	guard let sheet = WindowInfo.onScreen().first(where: { $0.pid == numbers && $0.layer == 0 && $0.title.hasPrefix("Guest list") }) else {
+		throw Failure("The spreadsheet isn't on screen.")
+	}
+	try await bringToFront(textEdit, window: "Message from Ada")
+	guard let note = Element(pid: textEdit).child(kAXFocusedWindowAttribute),
+	      let text = note.first(where: { $0.string(kAXRoleAttribute) == kAXTextAreaRole })
+	else {
+		throw Failure("The message isn't open in TextEdit.")
+	}
+	try note.setFrame(layout.noteWindow)
+	guard text.string(kAXValueAttribute) == message else {
+		throw Failure("TextEdit shows a different text than the message file.")
+	}
+	// Put the caret behind the text, where it doesn't distract.
+	var end = CFRange(location: (message as NSString).length, length: 0)
+	try text.set(kAXSelectedTextRangeAttribute, to: AXValueCreate(.cfRange, &end)!)
+	try await Input.move(to: layout.restPoint, duration: 0.3)
+	await pause(1)
+
+	guard note.frame == layout.noteWindow else {
+		throw Failure("The message window is at \(String(describing: note.frame)), expected \(layout.noteWindow).")
+	}
+	try requireWindow(of: numbers, at: CGPoint(x: layout.sheetWindow.midX, y: layout.sheetWindow.maxY - 20))
+	let header = try await findHeader(in: sheet, size: CGSize(width: 700, height: 32), savingTo: folder)
+	guard header.minY >= layout.picker.maxY + 8 else {
+		throw Failure("The picker would cover the table: the header starts at \(header.minY), the picker ends at \(layout.picker.maxY).")
+	}
+	// The second row below the header, in the first column. To the right of the text that will be pasted.
+	let nameCell = CGPoint(x: header.minX + 122, y: header.minY + 2.5 * header.height + 3)
+	let selections = try copiedValues.map { value in
+		let range = (message as NSString).range(of: value)
+		guard range.location != NSNotFound else {
+			throw Failure("\(value) isn't in the message.")
+		}
+		return try text.bounds(of: range)
+	}
+
+	try await Scene().record(layout: layout, region: layout.heroRegion, pids: [textEdit, numbers, picker.pid, getpid()], into: folder) { scene in
+		scene.caption("Copy several things,", dimmedAfter: "then paste them in order.")
+		scene.keys(["⌘C"])
+
+		// Each copy: drag across the text, look at it for a moment, copy.
+		for (value, (bounds, copyTime)) in zip(copiedValues, zip(selections, [2.05, 3.7, 5.35, 7.0])) {
+			try await scene.wait(until: copyTime - 1.4)
+			try requireFrontmost(textEdit)
+			try await Input.move(to: CGPoint(x: bounds.minX + 0.5, y: bounds.midY), duration: 0.38)
+			try await scene.wait(until: copyTime - 0.95)
+			try requireWindow(of: textEdit, at: Input.pointer)
+			try Input.mouseDown()
+			await Input.drag(to: CGPoint(x: bounds.maxX + 0.5, y: bounds.midY), duration: 0.45)
+			Input.mouseUp()
+			try await scene.wait(until: copyTime)
+			guard text.string(kAXSelectedTextAttribute) == value else {
+				throw Failure("Selected \(text.string(kAXSelectedTextAttribute) ?? "nothing") instead of \(value).")
+			}
+			try requireFrontmost(textEdit)
+			scene.pressed("⌘C")
+			await Input.press(kVK_ANSI_C, modifiers: [Input.command])
+		}
+
+		// Pasteup checks the clipboard every 0.3 to 0.4 s and notes the frontmost app, so stay a moment.
+		try await scene.wait(until: 7.45)
+		try await Input.move(to: nameCell, duration: 0.42)
+		try await scene.wait(until: 7.95)
+		try requireWindow(of: numbers, at: Input.pointer)
+		try await Input.click()
+		scene.caption("then paste them in order.", dimmedBefore: "Copy several things,")
+		scene.keys(["⌃⌘V", "↓", "↩", "⇥"])
+		try await scene.wait(until: 8.1)
+		try await Input.move(to: layout.restPoint, duration: 0.33)
+
+		let pastes: [(open: Double, paste: Double)] = [(8.45, 10.4), (11.3, 12.7), (13.55, 14.45), (15.3, 16.1)]
+		for (index, times) in pastes.enumerated() {
+			if index > 0 {
+				try await scene.wait(until: pastes[index - 1].paste + 0.5)
+				try requireFrontmost(numbers)
+				scene.pressed("⇥")
+				await Input.press(kVK_Tab)
+			}
+			if index == 1 {
+				try await scene.wait(until: times.open - 0.3)
+				scene.keys(["⌃⌘V", "↩", "⇥"])
+			}
+			try await scene.wait(until: times.open)
+			try requireFrontmost(numbers)
+			switch index {
+			case 0: scene.caption("First paste: go down to your first copy.")
+			case 1: scene.caption("Pasteup highlights the next clip by itself.")
+			case 2: scene.caption("Every next clip is just ⌃⌘V, ↩.")
+			default: break
+			}
+			scene.pressed("⌃⌘V")
+			try await picker.open()
+			if index == 0 {
+				for time in [9.35, 9.6, 9.85] {
+					try await scene.wait(until: time)
+					scene.pressed("↓")
+					try await picker.press(kVK_DownArrow)
+				}
+			}
+			try await scene.wait(until: times.paste)
+			try requireFrontmost(numbers)
+			scene.pressed("↩")
+			try await picker.press(kVK_Return)
+			try await picker.waitUntilClosed()
+		}
+		try await scene.wait(until: 16.5)
+		scene.caption("Copied in order, pasted in order.")
+		try await scene.wait(until: 18.6)
+		try requireFrontmost(numbers)
+	}
+}
+
+// MARK: - Arrange scene
+
+@MainActor
+func recordArrange(into folder: URL) async throws {
+	let layout = try Layout()
+	let picker = try Picker(layout: layout)
+	let backdrop = try await showBackdrop()
+	defer { backdrop.orderOut(nil) }
+	try await bringSelfToFront()
+	try await Input.move(to: CGPoint(x: layout.picker.maxX + 90, y: layout.picker.maxY - 70), duration: 0.3)
+	try await picker.open()
+	await pause(0.6)
+
+	func grabPoint(row: Int) -> CGPoint {
+		CGPoint(x: layout.picker.minX + 300, y: layout.pickerRow(row).midY)
+	}
+
+	try await Scene().record(layout: layout, region: layout.arrangeRegion, pids: [picker.pid, getpid()], into: folder) { scene in
+		scene.keys([])
+		scene.caption("Copied in the wrong order? Drag it into place.")
+		try await scene.wait(until: 0.7)
+		try await Input.move(to: grabPoint(row: 0), duration: 0.6)
+		try await scene.wait(until: 1.5)
+		try Input.mouseDown()
+		// Between the middles of the 4th and the 5th row, so the clip lands between them.
+		await Input.drag(to: CGPoint(x: grabPoint(row: 0).x, y: layout.pickerRow(3).maxY + 2), duration: 1.3)
+		try await scene.wait(until: 3.4)
+		Input.mouseUp()
+
+		try await scene.wait(until: 4.3)
+		scene.caption("Don't need it? Drag it out to delete it.")
+		try await Input.move(to: grabPoint(row: 4), duration: 0.5)
+		try await scene.wait(until: 5.1)
+		try Input.mouseDown()
+		await Input.drag(to: CGPoint(x: layout.picker.maxX + 15, y: grabPoint(row: 4).y + 14), duration: 1.2)
+		try await scene.wait(until: 7.5)
+		Input.mouseUp()
+		try await scene.wait(until: 9.2)
+	}
+	try await picker.press(kVK_Escape)
+	try await picker.waitUntilClosed()
+}
+
+// MARK: - Screenshots
+
+/// Captures a window with its shadow at full resolution.
+func screenshot(_ window: WindowInfo, to url: URL) throws {
+	try? FileManager.default.removeItem(at: url)
+	let process = Process()
+	process.executableURL = URL(filePath: "/usr/sbin/screencapture")
+	process.arguments = ["-x", "-l\(window.id)", url.path]
+	try process.run()
+	process.waitUntilExit()
+	guard process.terminationStatus == 0, FileManager.default.fileExists(atPath: url.path) else {
+		throw Failure("Capturing \(url.lastPathComponent) failed.")
+	}
 }
 
 @MainActor
-func recordTake(into folder: URL) async throws {
+func captureStills(into folder: URL) async throws {
 	let layout = try Layout()
-	let backdrop = try showBackdrop(displayID: layout.displayID)
+	let picker = try Picker(layout: layout)
+	let backdrop = try await showBackdrop()
 	defer { backdrop.orderOut(nil) }
+	try await bringSelfToFront()
+	try await Input.move(to: layout.restPoint, duration: 0.3)
 
-	guard let numbers = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.iWork.Numbers").first else {
-		throw Failure("Numbers isn't running.")
-	}
-	numbers.activate()
-	await pause(0.8)
-	let onCallWindow = try numbersWindow(titled: "On-call rotation")
-	let teamWindow = try numbersWindow(titled: "Team")
-	await prepare(onCallWindow)
-	await prepare(teamWindow)
-	await Input.move(to: layout.restPoint, duration: 0.3)
-	// Let the scroll bars fade out before reading the window pixels.
-	await pause(1.6)
-	let team = try findTable(in: teamWindow, image: try await capture(teamWindow), columnWidths: teamColumns, rowHeight: 34)
-	let onCall = try findTable(in: onCallWindow, image: try await capture(onCallWindow), columnWidths: onCallColumns, rowHeight: 34)
-	guard !pickerIsOpen else {
-		throw Failure("The Pasteup picker is already open.")
-	}
-
-	let recorder = Recorder()
-	try await recorder.start(displayID: layout.displayID, sourceRect: layout.sourceRect, to: folder.appending(path: "raw.mov"))
-	var log = TakeLog(regionSize: Layout.regionSize)
-	func record(_ kind: Event.Kind, label: String? = nil, number: Int? = nil, rect: CGRect? = nil) {
-		log.events.append(Event(time: CACurrentMediaTime() - recorder.startTime, kind: kind, label: label, number: number, rect: rect.map(layout.local)))
-	}
-
-	do {
-		await pause(1.0)
-		for (index, row) in copiedRows.enumerated() {
-			let cell = team.cell(row: row, column: 0)
-			await Input.move(to: clickPoint(cell), duration: index == 0 ? 0.6 : 0.45)
-			await pause(0.1)
-			await Input.click(at: clickPoint(cell))
-			await pause(0.18)
-			record(.keys, label: "⌘C")
-			await Input.press(kVK_ANSI_C, modifiers: [Input.command])
-			record(.copy, number: index + 1, rect: cell)
-			await pause(0.42)
+	func capturePicker(as name: String) async throws {
+		await pause(0.8)
+		guard let window = picker.window else {
+			throw Failure("The picker isn't open.")
 		}
-
-		let monday = onCall.cell(row: 1, column: 1)
-		await Input.move(to: clickPoint(monday), duration: 0.7)
-		await pause(0.1)
-		// The first click only brings the window forward; Numbers selects the cell on the second one,
-		// which comes after the double-click interval (0.5 s) so it doesn't start editing the cell.
-		await Input.click(at: clickPoint(monday))
-		await pause(0.62)
-		await Input.click(at: clickPoint(monday))
-		await pause(0.2)
-		await Input.move(to: layout.restPoint, duration: 0.35)
-		await pause(0.25)
-
-		for day in 1...5 {
-			if day > 1 {
-				record(.keys, label: "⇥")
-				await Input.press(kVK_Tab)
-				await pause(0.32)
-			}
-			record(.keys, label: "⌃⌘V")
-			await Input.press(kVK_ANSI_V, modifiers: [Input.control, Input.command])
-			try await waitForPicker(open: true)
-			await pause(day == 1 ? 0.5 : 0.4)
-			if day == 1 {
-				// The first copy is the 5th row; after that the picker opens on the 5th row by itself.
-				for count in 1...4 {
-					record(.keys, label: Array(repeating: "↓", count: count).joined(separator: " "))
-					await Input.press(kVK_DownArrow)
-					await pause(0.2)
-				}
-				await pause(0.25)
-			}
-			record(.keys, label: "↩")
-			await Input.press(kVK_Return)
-			try await waitForPicker(open: false)
-			record(.paste, number: day, rect: onCall.cell(row: 1, column: day))
-			await pause(0.45)
-		}
-		await pause(1.3)
-		record(.done)
-	} catch {
-		try? await recorder.stop()
-		throw error
+		try screenshot(window, to: folder.appending(path: name))
 	}
-	try await recorder.stop()
 
-	let encoder = JSONEncoder()
-	encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-	try encoder.encode(log).write(to: folder.appending(path: "events.json"))
-	print("Recorded \(String(format: "%.1f", log.events.last?.time ?? 0)) s into \(folder.path)")
-}
+	try await picker.open()
+	try await capturePicker(as: "picker.png")
+	try await picker.press(kVK_RightArrow)
+	try await capturePicker(as: "saved.png")
+	try await picker.press(kVK_Escape)
+	try await picker.waitUntilClosed()
 
-/// Finds both tables without any input and saves the captures, for checking the detection.
-func probe(into folder: URL) async throws {
-	for (title, columns) in [("Team", teamColumns), ("On-call rotation", onCallColumns)] {
-		let window = try numbersWindow(titled: title)
-		let image = try await capture(window)
-		let url = folder.appending(path: "probe-\(title).png")
-		let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
-		CGImageDestinationAddImage(destination, image, nil)
-		CGImageDestinationFinalize(destination)
-		do {
-			let table = try findTable(in: window, image: image, columnWidths: columns, rowHeight: 34)
-			let origin = CGPoint(x: table.origin.x - window.frame.minX, y: table.origin.y - window.frame.minY)
-			print("\(title): table at \(origin) in the window, capture saved to \(url.path)")
-		} catch {
-			print("\(title): \(error), capture saved to \(url.path)")
-		}
+	// Settings, from the menu of Pasteup's menu bar icon. Pressed through Accessibility, because where the icon is
+	// (and whether it's visible) depends on the other icons.
+	let app = Element(pid: picker.pid)
+	guard let command = app.child("AXExtrasMenuBar")?.first(where: { $0.string(kAXTitleAttribute) == "Settings…" }) else {
+		throw Failure("Pasteup's menu has no Settings… command.")
 	}
+	AXUIElementPerformAction(command.element, kAXPressAction as CFString)
+
+	func settingsWindow() -> WindowInfo? {
+		WindowInfo.onScreen().first { $0.pid == picker.pid && $0.layer == 0 && $0.title == "Pasteup Settings" }
+	}
+	for _ in 0..<60 where settingsWindow() == nil {
+		await pause(0.05)
+	}
+	guard let window = settingsWindow() else {
+		throw Failure("The settings window didn't open.")
+	}
+	try await bringToFront(picker.pid, window: "Pasteup Settings")
+	await pause(0.5)
+	guard app.first(where: { [$0.string(kAXValueAttribute), $0.string(kAXDescriptionAttribute)].contains("Granted") }) != nil else {
+		throw Failure("Pasteup doesn't have the Accessibility permission, which the screenshot should show.")
+	}
+	// The history size field gets the focus when the window opens and its content is selected. Put the caret
+	// behind it instead.
+	await Input.press(kVK_RightArrow)
+	await pause(0.5)
+	try screenshot(window, to: folder.appending(path: "settings.png"))
 }
 
 // MARK: - Main
 
-let arguments = CommandLine.arguments.dropFirst()
-switch arguments.first {
-case "layout":
-	do {
-		let layout = try Layout()
-		let bounds = [layout.teamWindow, layout.onCallWindow, layout.buildWindow].flatMap { [$0.minX, $0.minY, $0.maxX, $0.maxY].map { String(Int($0)) } }
-		print(bounds.joined(separator: " "))
-	} catch {
-		FileHandle.standardError.write(Data("record: \(error)\n".utf8))
-		exit(1)
+@MainActor
+func check() async throws {
+	let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+	guard session?["CGSSessionScreenIsLocked"] as? Bool != true, CGDisplayIsAsleep(CGMainDisplayID()) == 0 else {
+		throw Failure("The Mac is locked or its display is asleep.")
 	}
-case "take", "probe":
-	guard let path = arguments.dropFirst().first else {
-		FileHandle.standardError.write(Data("usage: record \(arguments.first!) <folder>\n".utf8))
-		exit(2)
+	let layout = try Layout()
+	var missing: [String] = []
+	if !CGPreflightScreenCaptureAccess() { missing.append("Screen Recording") }
+	if !AXIsProcessTrusted() || !CGPreflightPostEventAccess() { missing.append("Accessibility") }
+	guard missing.isEmpty else {
+		throw Failure("The app that runs this script needs \(missing.joined(separator: " and ")) (System Settings → Privacy & Security).")
 	}
-	let isTake = arguments.first == "take"
+	// macOS asks now and then whether an app may keep recording the screen. Better here than in the middle of a take.
+	guard let display = try await SCShareableContent.current.displays.first(where: { $0.displayID == layout.displayID }) else {
+		throw Failure("ScreenCaptureKit can't see the main display.")
+	}
+	let configuration = SCStreamConfiguration()
+	configuration.width = 64
+	configuration.height = 40
+	_ = try await SCScreenshotManager.captureImage(
+		contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: configuration
+	)
+}
+
+func run(_ scene: @escaping @MainActor () async throws -> Void) -> Never {
 	let app = NSApplication.shared
 	app.setActivationPolicy(.accessory)
+	// take.sh stops an interrupted scene with SIGTERM, maybe in the middle of a drag.
+	let signals = [SIGINT, SIGTERM, SIGHUP].map { number in
+		signal(number, SIG_IGN)
+		let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+		source.setEventHandler {
+			MainActor.assumeIsolated { Input.release() }
+			exit(128 + number)
+		}
+		source.resume()
+		return source
+	}
 	Task { @MainActor in
 		do {
-			let folder = URL(filePath: path, directoryHint: .isDirectory)
-			if isTake {
-				try await recordTake(into: folder)
-			} else {
-				try await probe(into: folder)
-			}
+			try await scene()
 			exit(0)
 		} catch {
+			Input.release()
 			FileHandle.standardError.write(Data("record: \(error)\n".utf8))
 			exit(1)
 		}
 	}
-	app.run()
-default:
-	FileHandle.standardError.write(Data("usage: record layout | record probe <folder> | record take <folder>\n".utf8))
-	exit(2)
+	withExtendedLifetime(signals) { app.run() }
+	exit(1)
+}
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+do {
+	switch (arguments.first, arguments.count) {
+	case ("check", 1):
+		run { try await check() }
+	case ("release", 1):
+		MainActor.assumeIsolated { Input.release() }
+	case ("layout", 1):
+		let layout = try Layout()
+		print([layout.sheetWindow, layout.buildWindow].flatMap { [$0.minX, $0.minY, $0.maxX, $0.maxY].map { String(Int($0)) } }.joined(separator: " "))
+	case ("hero", 4):
+		let message = try String(contentsOf: URL(filePath: arguments[2]), encoding: .utf8)
+		guard let textEdit = pid_t(arguments[3]) else {
+			throw Failure("\(arguments[3]) isn't a process ID.")
+		}
+		run { try await recordHero(into: URL(filePath: arguments[1], directoryHint: .isDirectory), message: message, textEdit: textEdit) }
+	case ("arrange", 2):
+		run { try await recordArrange(into: URL(filePath: arguments[1], directoryHint: .isDirectory)) }
+	case ("stills", 2):
+		run { try await captureStills(into: URL(filePath: arguments[1], directoryHint: .isDirectory)) }
+	default:
+		throw Failure("usage: record check | release | layout | hero <folder> <message.txt> <TextEdit pid> | arrange <folder> | stills <folder>")
+	}
+} catch {
+	FileHandle.standardError.write(Data("record: \(error)\n".utf8))
+	exit(1)
 }

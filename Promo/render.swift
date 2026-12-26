@@ -1,78 +1,16 @@
-// Renders the promo overlay track from events.json: captions, keycaps, numbered badges and the end card.
-// The result is a transparent 1920 × 1080, 30 fps ProRes 4444 movie that compose.sh lays over the recording.
+// Renders what surrounds the promo recordings. Nothing is drawn on top of them.
 //
-// Usage: render <events.json> <icon.png> <appstore|web> <output.mov>
+//   render bar <events.json> <width in points> <width in pixels> <output.mov>
+//       The bar below the recording, 88 pt high: the caption on the left and the keys on the right. A key or
+//       shortcut lights up when it's pressed. The movie runs from the scene's start to its end event, at 60 fps.
+//   render card <icon.png> <appstore|web> <seconds> <output.mov>
+//       The end card of the videos, 1920 × 1080 at 60 fps.
 import AppKit
 import AVFoundation
 
 struct Failure: Error, CustomStringConvertible {
 	let description: String
 }
-
-// MARK: - Input
-
-struct Event: Decodable {
-	enum Kind: String, Decodable {
-		case keys, copy, paste, done
-	}
-
-	let time: Double
-	let kind: Kind
-	let label: String?
-	let number: Int?
-	let rect: CGRect?
-}
-
-struct TakeLog: Decodable {
-	let regionSize: CGSize
-	let events: [Event]
-}
-
-let arguments = CommandLine.arguments
-guard arguments.count == 5, ["appstore", "web"].contains(arguments[3]) else {
-	FileHandle.standardError.write(Data("usage: render <events.json> <icon.png> <appstore|web> <output.mov>\n".utf8))
-	exit(2)
-}
-let log = try JSONDecoder().decode(TakeLog.self, from: Data(contentsOf: URL(filePath: arguments[1])))
-guard let icon = NSImage(contentsOfFile: arguments[2]) else {
-	throw Failure(description: "Can't read the icon at \(arguments[2]).")
-}
-let isWeb = arguments[3] == "web"
-let outputURL = URL(filePath: arguments[4])
-
-// MARK: - Timeline
-
-let size = CGSize(width: 1920, height: 1080)
-let frameRate = 30
-/// Recorded points to video pixels.
-let scale = size.width / log.regionSize.width
-
-guard let done = log.events.first(where: { $0.kind == .done })?.time else {
-	throw Failure(description: "events.json has no done event.")
-}
-let keys = log.events.filter { $0.kind == .keys }
-let copies = log.events.filter { $0.kind == .copy }
-let pastes = log.events.filter { $0.kind == .paste }
-let pickerOpenings = keys.filter { $0.label == "⌃⌘V" }.map(\.time)
-guard copies.count == 5, pastes.count == 5, pickerOpenings.count == 5, let lastCopy = copies.last?.time else {
-	throw Failure(description: "events.json doesn't have 5 copies, 5 pickers and 5 pastes.")
-}
-
-/// The end card fades in over the last moment of the recording.
-let endCardStart = done - 0.2
-let endCardFade = 0.5
-let duration = done + 3.4
-
-struct Caption {
-	let text: String
-	let start: Double
-	let end: Double
-}
-
-let captions = [
-	Caption(text: "Copy what you need, in order.", start: 0.3, end: lastCopy + 1.0),
-	Caption(text: "Paste them back, one by one.", start: lastCopy + 1.4, end: endCardStart),
-]
 
 // MARK: - Drawing helpers
 
@@ -84,77 +22,239 @@ func easeOut(_ progress: Double) -> Double {
 	1 - pow(1 - clamp(progress), 3)
 }
 
-/// Opacity of something shown from `start` to `end`, fading in and out.
-func visibility(_ time: Double, start: Double, end: Double, fadeIn: Double, fadeOut: Double) -> Double {
-	guard time >= start, time <= end else { return 0 }
-	let rising = fadeIn > 0 ? clamp((time - start) / fadeIn) : 1
-	let falling = fadeOut > 0 ? clamp((end - time) / fadeOut) : 1
-	return min(rising, falling)
+func easeInOut(_ progress: Double) -> Double {
+	let progress = clamp(progress)
+	return progress < 0.5 ? 4 * pow(progress, 3) : 1 - pow(-2 * progress + 2, 3) / 2
 }
 
-let ink = NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1)
-let brand = NSColor(srgbRed: 0.27, green: 0.37, blue: 0.90, alpha: 1)
+func gray(_ white: CGFloat, blue: CGFloat? = nil) -> NSColor {
+	NSColor(srgbRed: white, green: white, blue: blue ?? white, alpha: 1)
+}
 
 func attributed(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor) -> NSAttributedString {
 	NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color])
 }
 
-/// Draws text centered on `center`, faded and offset.
-func drawCentered(_ text: NSAttributedString, center: CGPoint, alpha: Double, in context: CGContext) {
-	guard alpha > 0 else { return }
-	let textSize = text.size()
-	context.saveGState()
-	context.setAlpha(alpha)
-	text.draw(at: CGPoint(x: center.x - textSize.width / 2, y: center.y - textSize.height / 2))
-	context.restoreGState()
+// MARK: - Writing
+
+/// Writes a movie frame by frame. `draw` gets a context in points with the origin at the top left.
+func writeMovie(to url: URL, points: CGSize, pixels: CGSize, duration: Double, draw: (Double, CGContext) -> Void) throws {
+	try? FileManager.default.removeItem(at: url)
+	let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+	let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+		AVVideoCodecKey: AVVideoCodecType.proRes4444,
+		AVVideoWidthKey: Int(pixels.width),
+		AVVideoHeightKey: Int(pixels.height),
+	])
+	input.expectsMediaDataInRealTime = false
+	let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+		kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+		kCVPixelBufferWidthKey as String: Int(pixels.width),
+		kCVPixelBufferHeightKey as String: Int(pixels.height),
+	])
+	writer.add(input)
+	func writerError() -> Failure {
+		Failure(description: "Writing \(url.path) failed: \(writer.error.map(String.init(describing:)) ?? "unknown error")")
+	}
+	guard writer.startWriting() else { throw writerError() }
+	writer.startSession(atSourceTime: .zero)
+
+	for frame in 0..<Int((duration * 60).rounded(.up)) {
+		while !input.isReadyForMoreMediaData {
+			Thread.sleep(forTimeInterval: 0.002)
+		}
+		var pixelBuffer: CVPixelBuffer?
+		CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &pixelBuffer)
+		guard let pixelBuffer else { throw writerError() }
+		CVPixelBufferLockBaseAddress(pixelBuffer, [])
+		let context = CGContext(
+			data: CVPixelBufferGetBaseAddress(pixelBuffer),
+			width: Int(pixels.width),
+			height: Int(pixels.height),
+			bitsPerComponent: 8,
+			bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
+			space: CGColorSpace(name: CGColorSpace.sRGB)!,
+			bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+		)!
+		context.translateBy(x: 0, y: pixels.height)
+		context.scaleBy(x: pixels.width / points.width, y: -pixels.height / points.height)
+		NSGraphicsContext.saveGraphicsState()
+		NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+		draw(Double(frame) / 60, context)
+		NSGraphicsContext.restoreGraphicsState()
+		CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+		guard adaptor.append(pixelBuffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 60)) else {
+			throw writerError()
+		}
+	}
+	input.markAsFinished()
+	let finished = DispatchSemaphore(value: 0)
+	writer.finishWriting { finished.signal() }
+	finished.wait()
+	guard writer.status == .completed else { throw writerError() }
 }
 
-func drawKeycap(_ label: String, alpha: Double, popIn: Double, in context: CGContext) {
-	guard alpha > 0 else { return }
-	let text = attributed(label, size: 40, weight: .semibold, color: .white)
-	let textSize = text.size()
-	let chip = CGSize(width: max(textSize.width + 56, 96), height: textSize.height + 26)
-	let center = CGPoint(x: size.width / 2, y: size.height - 96)
-	let chipScale = 0.92 + 0.08 * easeOut(popIn)
-	context.saveGState()
-	context.setAlpha(alpha)
-	context.translateBy(x: center.x, y: center.y)
-	context.scaleBy(x: chipScale, y: chipScale)
-	let frame = CGRect(x: -chip.width / 2, y: -chip.height / 2, width: chip.width, height: chip.height)
-	context.setShadow(offset: CGSize(width: 0, height: 6), blur: 18, color: NSColor.black.withAlphaComponent(0.25).cgColor)
-	context.addPath(CGPath(roundedRect: frame, cornerWidth: 16, cornerHeight: 16, transform: nil))
-	context.setFillColor(NSColor(srgbRed: 0.11, green: 0.11, blue: 0.13, alpha: 0.88).cgColor)
-	context.fillPath()
-	context.setShadow(offset: .zero, blur: 0)
-	text.draw(at: CGPoint(x: -textSize.width / 2, y: -textSize.height / 2))
-	context.restoreGState()
+// MARK: - Caption bar
+
+/// See record.swift, which writes these.
+struct Event: Decodable {
+	enum Kind: String, Decodable {
+		case start, end, caption, keys, press
+	}
+
+	let time: Double
+	let kind: Kind
+	let caption: String?
+	let dimmedBefore: String?
+	let dimmedAfter: String?
+	let keys: [String]?
+	let pressed: String?
 }
 
-/// A numbered circle at the right end of a cell, popping in when it appears.
-func drawBadge(_ number: Int, cell: CGRect, appeared: Double, alpha: Double, in context: CGContext) {
-	guard alpha > 0, appeared >= 0 else { return }
-	let pop = appeared < 0.12 ? 0.4 + 0.75 * (appeared / 0.12) : 1.15 - 0.15 * clamp((appeared - 0.12) / 0.13)
-	let diameter: CGFloat = 28
-	let center = CGPoint(x: (cell.maxX - 13) * scale, y: cell.midY * scale)
-	context.saveGState()
-	context.setAlpha(alpha * clamp(appeared / 0.08))
-	context.translateBy(x: center.x, y: center.y)
-	context.scaleBy(x: pop, y: pop)
-	context.setShadow(offset: CGSize(width: 0, height: 2), blur: 6, color: NSColor.black.withAlphaComponent(0.3).cgColor)
-	context.addEllipse(in: CGRect(x: -diameter / 2, y: -diameter / 2, width: diameter, height: diameter))
-	context.setFillColor(brand.cgColor)
-	context.fillPath()
-	context.setShadow(offset: .zero, blur: 0)
-	let text = attributed("\(number)", size: 18, weight: .bold, color: .white)
-	let textSize = text.size()
-	text.draw(at: CGPoint(x: -textSize.width / 2, y: -textSize.height / 2))
-	context.restoreGState()
+/// The movie clock starts at the scene's start event.
+struct Bar {
+	static let height: CGFloat = 88
+	static let margin: CGFloat = 20
+	static let capHeight: CGFloat = 46
+	static let capGap: CGFloat = 4
+	static let groupGap: CGFloat = 14
+	/// How long a pressed key stays lit.
+	static let litTime = 0.45
+	/// How long the keys take to make room when they change.
+	static let changeTime = 0.25
+
+	let width: CGFloat
+	let duration: Double
+	private let captions: [Event]
+	private let keySets: [(time: Double, keys: [String])]
+	private let presses: [(time: Double, key: String)]
+
+	init(events: [Event], width: CGFloat) throws {
+		guard let start = events.first(where: { $0.kind == .start })?.time, let end = events.last(where: { $0.kind == .end })?.time, end > start else {
+			throw Failure(description: "events.json has no start and end.")
+		}
+		self.width = width
+		duration = end - start
+		captions = events.filter { $0.kind == .caption }.map {
+			Event(time: $0.time - start, kind: .caption, caption: $0.caption, dimmedBefore: $0.dimmedBefore, dimmedAfter: $0.dimmedAfter, keys: nil, pressed: nil)
+		}
+		keySets = events.compactMap { event in event.keys.map { (event.time - start, $0) } }
+		presses = events.compactMap { event in event.pressed.map { (event.time - start, $0) } }
+		for press in presses {
+			guard keySets.last(where: { $0.time <= press.time })?.keys.contains(press.key) == true else {
+				throw Failure(description: "\(press.key) is pressed at \(press.time) s, but the bar doesn't show it then.")
+			}
+		}
+		for (index, caption) in captions.enumerated() {
+			let next = index + 1 < captions.count ? captions[index + 1].time : duration
+			let room = width - 2 * Self.margin - Self.groupGap
+			// Every set of keys that's shown while the caption is.
+			let shown = keySets.enumerated().filter { setIndex, set in
+				set.time < next && (setIndex + 1 == keySets.count || keySets[setIndex + 1].time > caption.time)
+			}
+			let keysWidth = shown.map { layout($0.element.keys).width }.max() ?? 0
+			let captionWidth = text(of: caption).size().width
+			guard captionWidth + keysWidth <= room else {
+				throw Failure(description: "\"\(caption.caption ?? "")\" is \(Int(captionWidth + keysWidth - room)) pt too wide next to the keys.")
+			}
+		}
+	}
+
+	private func text(of caption: Event) -> NSAttributedString {
+		let text = NSMutableAttributedString()
+		func append(_ part: String?, color: NSColor) {
+			guard let part, !part.isEmpty else { return }
+			text.append(attributed(text.length > 0 ? " " + part : part, size: 20, weight: .semibold, color: color))
+		}
+		append(caption.dimmedBefore, color: gray(0.47, blue: 0.49))
+		append(caption.caption, color: .white)
+		append(caption.dimmedAfter, color: gray(0.47, blue: 0.49))
+		return text
+	}
+
+	private static func capWidth(_ key: Character) -> CGFloat {
+		44
+	}
+
+	private static func groupWidth(_ keys: String) -> CGFloat {
+		keys.reduce(-capGap) { $0 + capWidth($1) + capGap }
+	}
+
+	/// The left edge of each group of keys, aligned to the right end of the bar, and the width of all.
+	private func layout(_ keys: [String]) -> (positions: [String: CGFloat], width: CGFloat) {
+		var positions: [String: CGFloat] = [:]
+		var x = width - Self.margin
+		for group in keys.reversed() {
+			x -= Self.groupWidth(group)
+			positions[group] = x
+			x -= Self.groupGap
+		}
+		return (positions, keys.isEmpty ? 0 : width - Self.margin - x - Self.groupGap)
+	}
+
+	func draw(at time: Double, in context: CGContext) {
+		context.setFillColor(gray(0.11, blue: 0.118).cgColor)
+		context.fill(CGRect(x: 0, y: 0, width: width, height: Self.height))
+		// An event logged with the first one, a moment after the start, already counts for the first frame.
+		let time = time + 1.0 / 60
+		if let caption = captions.last(where: { $0.time <= time }) {
+			let text = text(of: caption)
+			text.draw(at: CGPoint(x: Self.margin, y: (Self.height - text.size().height) / 2))
+		}
+
+		guard let current = keySets.lastIndex(where: { $0.time <= time }) else { return }
+		let target = layout(keySets[current].keys).positions
+		let previous = current > 0 ? layout(keySets[current - 1].keys).positions : target
+		let change = easeInOut((time - keySets[current].time) / Self.changeTime)
+		for (group, x) in previous where target[group] == nil && change < 1 {
+			// Gone before the new keys appear, which may be in the same place.
+			drawGroup(group, x: x, alpha: clamp(1 - 2 * change), time: time, in: context)
+		}
+		for (group, x) in target {
+			let start = previous[group]
+			drawGroup(group, x: (start ?? x) + (x - (start ?? x)) * change, alpha: start == nil ? clamp(2 * change - 1) : 1, time: time, in: context)
+		}
+	}
+
+	private func drawGroup(_ group: String, x: CGFloat, alpha: Double, time: Double, in context: CGContext) {
+		let pressed = presses.last { $0.key == group && $0.time <= time && time < $0.time + Self.litTime }
+		let groupWidth = Self.groupWidth(group)
+		context.saveGState()
+		context.setAlpha(alpha)
+		context.translateBy(x: x + groupWidth / 2, y: Self.height / 2)
+		if let pressed {
+			let scale = 1 + 0.12 * (1 - easeOut((time - pressed.time) / 0.25))
+			context.scaleBy(x: scale, y: scale)
+		}
+		var left = -groupWidth / 2
+		for key in group {
+			let cap = CGRect(x: left, y: -Self.capHeight / 2, width: Self.capWidth(key), height: Self.capHeight)
+			let path = CGPath(roundedRect: cap, cornerWidth: 9, cornerHeight: 9, transform: nil)
+			context.addPath(path)
+			if pressed != nil {
+				context.setFillColor(NSColor(srgbRed: 1, green: 0.84, blue: 0.04, alpha: 1).cgColor)
+				context.fillPath()
+			} else {
+				// A darker lower edge, like the side of a key.
+				context.setFillColor(gray(0.15, blue: 0.16).cgColor)
+				context.fillPath()
+				context.addPath(CGPath(roundedRect: cap.insetBy(dx: 0, dy: 1.5).offsetBy(dx: 0, dy: -1.5), cornerWidth: 9, cornerHeight: 9, transform: nil))
+				context.setFillColor(gray(0.235, blue: 0.25).cgColor)
+				context.fillPath()
+			}
+			let label = attributed(String(key), size: 23, weight: .semibold, color: pressed != nil ? gray(0.07) : gray(0.8, blue: 0.82))
+			let labelSize = label.size()
+			label.draw(at: CGPoint(x: cap.midX - labelSize.width / 2, y: -labelSize.height / 2 - (pressed != nil ? 0 : 1)))
+			left += cap.width + Self.capGap
+		}
+		context.restoreGState()
+	}
 }
 
-func drawEndCard(progress: Double, elapsed: Double, in context: CGContext) {
-	guard progress > 0 else { return }
-	context.saveGState()
-	context.setAlpha(progress)
+// MARK: - End card
+
+func drawEndCard(icon: NSImage, isWeb: Bool, time: Double, in context: CGContext) {
+	let size = CGSize(width: 1920, height: 1080)
 	let gradient = CGGradient(
 		colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
 		colors: [
@@ -165,122 +265,55 @@ func drawEndCard(progress: Double, elapsed: Double, in context: CGContext) {
 	)!
 	context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
 
-	let iconSize: CGFloat = 260
-	let iconScale = 0.94 + 0.06 * easeOut(elapsed / 0.6)
-	let iconFrame = CGRect(
-		x: size.width / 2 - iconSize * iconScale / 2,
-		y: 250 - iconSize * iconScale / 2 + iconSize / 2,
-		width: iconSize * iconScale,
-		height: iconSize * iconScale
-	)
+	let iconSize = 260 * (0.94 + 0.06 * easeOut(time / 0.6))
+	let iconFrame = CGRect(x: (size.width - iconSize) / 2, y: 380 - iconSize / 2, width: iconSize, height: iconSize)
 	icon.draw(in: iconFrame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
 
-	drawCentered(attributed("Pasteup", size: 92, weight: .bold, color: ink), center: CGPoint(x: size.width / 2, y: 640), alpha: easeOut((elapsed - 0.15) / 0.4), in: context)
-	drawCentered(
-		attributed("Copy in order. Paste in order.", size: 44, weight: .medium, color: NSColor(srgbRed: 0.23, green: 0.23, blue: 0.24, alpha: 1)),
-		center: CGPoint(x: size.width / 2, y: 728),
-		alpha: easeOut((elapsed - 0.35) / 0.4),
-		in: context
-	)
+	func line(_ text: NSAttributedString, y: CGFloat, delay: Double) {
+		let textSize = text.size()
+		context.saveGState()
+		context.setAlpha(easeOut((time - delay) / 0.4))
+		text.draw(at: CGPoint(x: (size.width - textSize.width) / 2, y: y - textSize.height / 2))
+		context.restoreGState()
+	}
+	line(attributed("Pasteup", size: 92, weight: .bold, color: gray(0.11)), y: 640, delay: 0.15)
+	line(attributed("Copy in order. Paste in order.", size: 44, weight: .medium, color: gray(0.23)), y: 728, delay: 0.35)
 	if isWeb {
-		drawCentered(
-			attributed("Free and open source · github.com/frnhr/pasteup", size: 30, weight: .regular, color: NSColor(srgbRed: 0.43, green: 0.43, blue: 0.45, alpha: 1)),
-			center: CGPoint(x: size.width / 2, y: 812),
-			alpha: easeOut((elapsed - 0.55) / 0.4),
-			in: context
-		)
+		line(attributed("Free and open source · github.com/frnhr/pasteup", size: 30, weight: .regular, color: gray(0.43)), y: 812, delay: 0.55)
 	}
-	context.restoreGState()
 }
 
-func drawFrame(at time: Double, in context: CGContext) {
-	for caption in captions {
-		let alpha = visibility(time, start: caption.start, end: caption.end, fadeIn: 0.35, fadeOut: 0.3)
-		let rise = 14 * (1 - easeOut((time - caption.start) / 0.35))
-		drawCentered(attributed(caption.text, size: 46, weight: .semibold, color: ink), center: CGPoint(x: size.width / 2, y: 96 + rise), alpha: alpha, in: context)
-	}
+// MARK: - Main
 
-	// Keycaps: each shows until the next key or for a second; quick successions swap without fading.
-	for (index, event) in keys.enumerated() {
-		let next = index + 1 < keys.count ? keys[index + 1].time : .infinity
-		let end = min(next, event.time + 1.0)
-		let followsClosely = index > 0 && event.time - keys[index - 1].time < 1.0
-		let alpha = visibility(time, start: event.time, end: end, fadeIn: followsClosely ? 0 : 0.1, fadeOut: next <= event.time + 1.0 ? 0 : 0.2)
-		drawKeycap(event.label ?? "", alpha: alpha, popIn: followsClosely ? 1 : (time - event.time) / 0.15, in: context)
+let arguments = Array(CommandLine.arguments.dropFirst())
+do {
+	switch (arguments.first, arguments.count) {
+	case ("bar", 5):
+		guard let points = Double(arguments[2]), let pixels = Double(arguments[3]) else {
+			throw Failure(description: "The widths must be numbers.")
+		}
+		let events = try JSONDecoder().decode([Event].self, from: Data(contentsOf: URL(filePath: arguments[1])))
+		let bar = try Bar(events: events, width: points)
+		let size = CGSize(width: points, height: Bar.height)
+		let pixelSize = CGSize(width: pixels, height: Bar.height * pixels / points)
+		try writeMovie(to: URL(filePath: arguments[4]), points: size, pixels: pixelSize, duration: bar.duration) { bar.draw(at: $0, in: $1) }
+		// For compose.sh, which cuts the recording to the same length.
+		print(String(format: "%.3f %.3f", events.first { $0.kind == .start }!.time, bar.duration))
+	case ("card", 5):
+		guard let icon = NSImage(contentsOfFile: arguments[1]) else {
+			throw Failure(description: "Can't read the icon at \(arguments[1]).")
+		}
+		guard ["appstore", "web"].contains(arguments[2]), let duration = Double(arguments[3]) else {
+			throw Failure(description: "usage: render card <icon.png> <appstore|web> <seconds> <output.mov>")
+		}
+		let size = CGSize(width: 1920, height: 1080)
+		try writeMovie(to: URL(filePath: arguments[4]), points: size, pixels: size, duration: duration) {
+			drawEndCard(icon: icon, isWeb: arguments[2] == "web", time: $0, in: $1)
+		}
+	default:
+		throw Failure(description: "usage: render bar <events.json> <width in points> <width in pixels> <output.mov> | render card <icon.png> <appstore|web> <seconds> <output.mov>")
 	}
-
-	// Badges on the copied names stay until the end card.
-	for event in copies {
-		guard let rect = event.rect, let number = event.number else { continue }
-		drawBadge(number, cell: rect, appeared: time - event.time, alpha: 1, in: context)
-	}
-	// Badges on the pasted cells hide while the picker is open on top of them.
-	let pickerIsOpen = zip(pickerOpenings, pastes).contains { opening, paste in time >= opening && time < paste.time }
-	for event in pastes where !pickerIsOpen {
-		guard let rect = event.rect, let number = event.number else { continue }
-		drawBadge(number, cell: rect, appeared: time - event.time, alpha: 1, in: context)
-	}
-
-	drawEndCard(progress: clamp((time - endCardStart) / endCardFade), elapsed: time - endCardStart, in: context)
+} catch {
+	FileHandle.standardError.write(Data("render: \(error)\n".utf8))
+	exit(1)
 }
-
-// MARK: - Writing
-
-let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-	AVVideoCodecKey: AVVideoCodecType.proRes4444,
-	AVVideoWidthKey: Int(size.width),
-	AVVideoHeightKey: Int(size.height),
-])
-input.expectsMediaDataInRealTime = false
-let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
-	kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-	kCVPixelBufferWidthKey as String: Int(size.width),
-	kCVPixelBufferHeightKey as String: Int(size.height),
-])
-writer.add(input)
-try? FileManager.default.removeItem(at: outputURL)
-guard writer.startWriting() else {
-	throw Failure(description: "Can't write \(outputURL.path): \(writer.error.map(String.init(describing:)) ?? "unknown error")")
-}
-writer.startSession(atSourceTime: .zero)
-
-let frameCount = Int((duration * Double(frameRate)).rounded(.up))
-for frame in 0..<frameCount {
-	while !input.isReadyForMoreMediaData {
-		Thread.sleep(forTimeInterval: 0.002)
-	}
-	var pixelBuffer: CVPixelBuffer?
-	CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &pixelBuffer)
-	guard let pixelBuffer else {
-		throw Failure(description: "Couldn't get a pixel buffer for frame \(frame).")
-	}
-	CVPixelBufferLockBaseAddress(pixelBuffer, [])
-	let context = CGContext(
-		data: CVPixelBufferGetBaseAddress(pixelBuffer),
-		width: Int(size.width),
-		height: Int(size.height),
-		bitsPerComponent: 8,
-		bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
-		space: CGColorSpace(name: CGColorSpace.sRGB)!,
-		bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-	)!
-	context.clear(CGRect(origin: .zero, size: size))
-	// Top-left origin, so the layout reads like the events' coordinates.
-	context.translateBy(x: 0, y: size.height)
-	context.scaleBy(x: 1, y: -1)
-	NSGraphicsContext.saveGraphicsState()
-	NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
-	drawFrame(at: Double(frame) / Double(frameRate), in: context)
-	NSGraphicsContext.restoreGraphicsState()
-	CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
-	adaptor.append(pixelBuffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(frameRate)))
-}
-input.markAsFinished()
-let finished = DispatchSemaphore(value: 0)
-writer.finishWriting { finished.signal() }
-finished.wait()
-guard writer.status == .completed else {
-	throw Failure(description: "Writing failed: \(writer.error.map(String.init(describing:)) ?? "unknown error")")
-}
-print(String(format: "Rendered %d frames (%.1f s) to %@", frameCount, duration, outputURL.path))

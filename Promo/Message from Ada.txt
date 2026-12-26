@@ -1,0 +1,9 @@
+Hi, Ada Lovelace here. We met at Tuesday's workshop.
+Please put me on the list for the spring dinner.
+
+Email is best: ada@example.com. My phone number
+is +44 20 7946 0958, and the invitation can go
+to 221B Baker Street, London.
+
+Thank you,
+Ada

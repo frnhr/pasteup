@@ -37,11 +37,11 @@ install: release
 run: install
 	open "$(INSTALLED_APP)"
 
-# Records a promo take on the built-in display (hands off the mouse and keyboard while it runs).
+# Records the promo scenes (hands off the mouse and keyboard while it runs). One of them: make promo-take SCENE=hero
 promo-take:
-	Promo/take.sh
+	Promo/take.sh $(SCENE)
 
-# Renders the promo videos and the README animation from the last take.
+# Makes the README animations and screenshots and the promo videos from the last takes.
 promo-render:
 	Promo/compose.sh
 
