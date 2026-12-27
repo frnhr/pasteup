@@ -23,6 +23,18 @@ enum Alerts {
 func AXIsProcessTrusted() -> Bool { false }
 func AXIsProcessTrustedWithOptions(_ options: CFDictionary?) -> Bool { false }
 
+extension NSWindow {
+	@objc private func stayHidden(_ sender: Any?) {}
+
+	/// The picker can be opened without showing anything or taking the keyboard.
+	static func hideAll() {
+		method_exchangeImplementations(
+			class_getInstanceMethod(NSWindow.self, #selector(makeKeyAndOrderFront))!,
+			class_getInstanceMethod(NSWindow.self, #selector(stayHidden))!
+		)
+	}
+}
+
 extension NSPasteboard {
 	private static let standIn = NSPasteboard.withUniqueName()
 
@@ -76,6 +88,7 @@ enum ClipboardChecks {
 	static let saved = ["alpha", "bravo", "charlie"]
 	static var failures = 0
 	static var changeCountAtStart = 0
+	static var pickerOwner: AppController?
 
 	static func main() throws {
 		// The checks delete the clips in the home folder, so they must never run on the real one.
@@ -84,6 +97,8 @@ enum ClipboardChecks {
 			fatalError("Run Scripts/test-clipboard.sh instead. This isn't a disposable folder: \(ClipStore.historyDirectory.path)")
 		}
 		NSPasteboard.replaceGeneral()
+		NSApplication.shared.setActivationPolicy(.prohibited)
+		NSWindow.hideAll()
 		// No global hotkey. A registered default isn't stored.
 		UserDefaults.standard.register(defaults: ["KeyboardShortcuts_showPicker": false])
 		defer { NSPasteboard.general.releaseGlobally() }
@@ -93,6 +108,7 @@ enum ClipboardChecks {
 		try checkPastingSaved()
 		try checkCopying()
 		try checkRelaunching()
+		try checkOpeningPicker()
 
 		guard failures == 0 else {
 			print("\(failures) clipboard checks failed")
@@ -208,6 +224,16 @@ enum ClipboardChecks {
 		controller.paste(clipAt: 1, in: .saved, plainText: false)
 		try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blobs)
 		expect(controller, "paste from Saved, can't be added to History", history: ["other", "delta"], errors: 1)
+	}
+
+	/// Must run last: the open picker needs its controller, which goes on recording copies.
+	static func checkOpeningPicker() throws {
+		let controller = try start(stickyRow: 3)
+		pickerOwner = controller
+		NSPasteboard.general.copy("new")
+		controller.showPicker()
+		check(controller.history.clips.first?.preview.text == "new" && controller.initialSelection(in: .history) == 0,
+			"open the picker right after a copy: the new clip isn't first and highlighted")
 	}
 
 	static func checkCopying() throws {

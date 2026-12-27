@@ -82,6 +82,8 @@ final class AppController {
 	// MARK: - Picker
 
 	func showPicker() {
+		// A copy made just now must be in the history before the picker shows it.
+		monitor.poll()
 		picker.show()
 	}
 
@@ -89,7 +91,7 @@ final class AppController {
 		if picker.isVisible {
 			picker.close()
 		} else {
-			picker.show()
+			showPicker()
 		}
 	}
 
