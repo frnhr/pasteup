@@ -17,6 +17,11 @@ The existing versions have no published releases or tags yet; do not invent rele
 
 ## Unreleased
 
+### Changed
+
+- Only the first History clip affects the clipboard; changes in Saved no longer do.
+- Clearing the history also empties the clipboard.
+
 ### Fixed
 
 - Crash at launch when the stored history size was below 1. An invalid size now becomes the default, 50.

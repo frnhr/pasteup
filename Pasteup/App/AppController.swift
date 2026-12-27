@@ -178,15 +178,15 @@ final class AppController {
 		picker.listsDidChange()
 	}
 
+	/// The clipboard follows the first history clip. Changes of the saved list never touch it.
 	/// Read the new first clip before committing, so an unreadable clip cannot leave a
 	/// successful arrangement pointing at clipboard content from the old first row.
 	private func persistArrangement(in list: ClipList, oldHistory: ClipHistory, oldSaved: SavedClips) -> Bool {
-		let previousTop = list == .history ? oldHistory.clips.first?.id : oldSaved.clips.first?.id
-		let newTop = clips(in: list).first
+		let newTop = history.clips.first
 		let clipboardItems: [RawItem]?
 		do {
-			clipboardItems = previousTop != newTop?.id
-				? try newTop.map { try store(for: list).readItems(of: $0) } ?? []
+			clipboardItems = oldHistory.clips.first?.id != newTop?.id
+				? try newTop.map { try historyStore.readItems(of: $0) } ?? []
 				: nil
 		} catch {
 			history = oldHistory
@@ -231,23 +231,26 @@ final class AppController {
 	/// Saves a copy of the clip at `index`, or unsaves it if a clip with the same content is already saved.
 	func toggleSaved(clipAt index: Int, in list: ClipList) {
 		let clip = clips(in: list)[index]
-		if let unsaved = saved.delete(contentHash: clip.contentHash) {
-			removeBlobs(of: [unsaved], from: .saved)
-		} else {
-			// A copy with its own ID and blobs, so deleting or evicting the history clip doesn't affect it.
-			var copy = clip
-			copy.id = UUID()
-			do {
-				try store(for: list).copyBlobs(of: clip, to: savedStore, as: copy.id)
-			} catch {
-				savedStore.removeBlobs(ofClipIDs: [copy.id])
-				Alerts.showError("Couldn't save the clip.", error: error)
-				return
-			}
-			let inserted = saved.save(copy)
-			assert(inserted, "the clip was checked to be unsaved above")
+		if let savedIndex = saved.index(ofContentHash: clip.contentHash) {
+			delete(clipAt: savedIndex, in: .saved)
+			return
 		}
-		writeIndex(of: .saved)
+		// A copy with its own ID and blobs, so deleting or evicting the history clip doesn't affect it.
+		var copy = clip
+		copy.id = UUID()
+		do {
+			try store(for: list).copyBlobs(of: clip, to: savedStore, as: copy.id)
+		} catch {
+			savedStore.removeBlobs(ofClipIDs: [copy.id])
+			Alerts.showError("Couldn't save the clip.", error: error)
+			return
+		}
+		let oldSaved = saved
+		let inserted = saved.save(copy)
+		assert(inserted, "the clip was checked to be unsaved above")
+		if !persistArrangement(in: .saved, oldHistory: history, oldSaved: oldSaved) {
+			savedStore.removeBlobs(ofClipIDs: [copy.id])
+		}
 		picker.listsDidChange()
 	}
 
@@ -267,13 +270,15 @@ final class AppController {
 	func confirmClearHistory() {
 		let confirmed = Alerts.confirm(
 			title: "Clear the clip history?",
-			message: "All \(history.clips.count) clips will be deleted. Saved clips are kept. This can't be undone.",
+			message: "All \(history.clips.count) clips will be deleted and the clipboard will be emptied. Saved clips are kept. This can't be undone.",
 			confirmTitle: "Clear History"
 		)
 		guard confirmed else { return }
+		let oldHistory = history
 		let removed = history.removeAll()
-		removeBlobs(of: removed, from: .history)
-		writeIndex(of: .history)
+		if persistArrangement(in: .history, oldHistory: oldHistory, oldSaved: saved) {
+			removeBlobs(of: removed, from: .history)
+		}
 		picker.listsDidChange()
 	}
 

@@ -27,6 +27,10 @@ public struct SavedClips: Sendable {
 		contentHashes.contains(contentHash)
 	}
 
+	public func index(ofContentHash contentHash: String) -> Int? {
+		clips.firstIndex { $0.contentHash == contentHash }
+	}
+
 	/// Adds the clip at the top and resets the sticky row, like a new copy does in the history.
 	/// Returns false (and changes nothing) if a clip with the same content is already saved.
 	public mutating func save(_ clip: Clip) -> Bool {
@@ -66,11 +70,5 @@ public struct SavedClips: Sendable {
 		contentHashes.remove(clip.contentHash)
 		stickyRow = max(0, min(stickyRow, clips.count - 1))
 		return clip
-	}
-
-	/// Removes the saved clip with this content, if any.
-	public mutating func delete(contentHash: String) -> Clip? {
-		guard let index = clips.firstIndex(where: { $0.contentHash == contentHash }) else { return nil }
-		return delete(at: index)
 	}
 }
