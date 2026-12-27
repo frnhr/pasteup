@@ -29,7 +29,8 @@ final class ClipboardMonitor {
 		lastChangeCount = pasteboard.changeCount
 	}
 
-	private func poll() {
+	/// Also call this when the clipboard must be up to date at once, not only at the next interval.
+	func poll() {
 		let changeCount = pasteboard.changeCount
 		guard changeCount != lastChangeCount else { return }
 		lastChangeCount = changeCount

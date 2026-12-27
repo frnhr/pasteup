@@ -17,6 +17,20 @@ The existing versions have no published releases or tags yet; do not invent rele
 
 ## Unreleased
 
+### Changed
+
+- Only the first History clip affects the clipboard; changes in Saved no longer do.
+- Clearing the history also empties the clipboard.
+- Pasting from Saved also puts the clip first in History and highlights it.
+
+### Fixed
+
+- Crash at launch when the stored history size was below 1. An invalid size now becomes the default, 50.
+- Clips that couldn't be pasted could show up after the history was shortened at launch.
+- Rich text could show up twice in History after a restart.
+- A clip copied just before opening the picker wasn't highlighted yet.
+- Crash when deleting a clip while the list can't be saved. An error shows and the clip stays.
+
 ## 0.2.1 - 2026-11-01
 
 ### Added

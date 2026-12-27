@@ -58,15 +58,14 @@ struct SavedClipsTests {
 		#expect(pasted == ["A", "B", "C"])
 	}
 
-	@Test("Deleting by content hash removes the clip and allows saving it again")
-	func deleteByContentHash() {
+	@Test("A clip found by its content hash can be deleted and saved again")
+	func deleteByContentHash() throws {
 		var saved = SavedClips.saved(["A", "B", "C"])
-		let deleted = saved.delete(contentHash: "hash-B")
-		#expect(deleted?.preview.text == "B")
+		let deleted = saved.delete(at: try #require(saved.index(ofContentHash: "hash-B")))
+		#expect(deleted.preview.text == "B")
 		#expect(saved.texts == ["C", "A"])
 		#expect(!saved.contains(contentHash: "hash-B"))
-		let deletedAgain = saved.delete(contentHash: "hash-B")
-		#expect(deletedAgain == nil)
+		#expect(saved.index(ofContentHash: "hash-B") == nil)
 		let savedAgain = saved.save(textClip("B"))
 		#expect(savedAgain)
 		#expect(saved.texts == ["B", "C", "A"])

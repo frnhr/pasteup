@@ -24,7 +24,7 @@ final class AppController {
 		static let lastClipboardHash = "lastClipboardHash"
 	}
 
-	static let capacityRange = 1...1000
+	static let capacityRange = ClipHistory.capacityRange
 
 	private(set) var history = ClipHistory()
 	private(set) var saved = SavedClips()
@@ -39,7 +39,11 @@ final class AppController {
 
 	init() {
 		let storedCapacity = UserDefaults.standard.object(forKey: DefaultsKey.capacity) as? Int
-		capacity = storedCapacity ?? ClipHistory.defaultCapacity
+		let usableCapacity = ClipHistory.capacity(stored: storedCapacity)
+		if let storedCapacity, storedCapacity != usableCapacity {
+			logger.warning("The stored history size \(storedCapacity) is out of range, using \(usableCapacity)")
+		}
+		capacity = usableCapacity
 		historyStore = ClipStore(directory: ClipStore.historyDirectory, indexName: "history.json")
 		savedStore = ClipStore(directory: ClipStore.savedDirectory, indexName: "saved.json")
 		historyImages = ImageCache(store: historyStore)
@@ -78,6 +82,8 @@ final class AppController {
 	// MARK: - Picker
 
 	func showPicker() {
+		// A copy made just now must be in the history before the picker shows it.
+		monitor.poll()
 		picker.show()
 	}
 
@@ -85,7 +91,7 @@ final class AppController {
 		if picker.isVisible {
 			picker.close()
 		} else {
-			picker.show()
+			showPicker()
 		}
 	}
 
@@ -139,12 +145,8 @@ final class AppController {
 		}
 
 		picker.close()
-		Paster.write(items, to: .general)
-		monitor.acknowledgeOwnWrite()
-		// Track the actual written content (plain-text paste can have a different hash).
-		if let written = PasteboardCodec.capture(from: .general, date: .now) {
-			UserDefaults.standard.set(written.clip.contentHash, forKey: DefaultsKey.lastClipboardHash)
-		}
+		if list == .saved, !putFirstInHistory(clip) { return }
+		writeClipboard(items)
 		switch list {
 		case .history: history.paste(at: index)
 		case .saved: saved.paste(at: index)
@@ -162,6 +164,27 @@ final class AppController {
 		}
 	}
 
+	/// A saved clip that's about to be pasted also becomes the first history clip, because that's the one on the clipboard.
+	/// Returns false if it failed and nothing changed.
+	private func putFirstInHistory(_ clip: Clip) -> Bool {
+		let oldHistory = history
+		let isNew = history.index(ofContentHash: clip.contentHash) == nil
+		let historyClip: Clip
+		do {
+			historyClip = isNew ? try copy(clip, from: .saved, to: .history) : clip
+		} catch {
+			Alerts.showError("Couldn't add the clip to the history, so it wasn't pasted.", error: error)
+			return false
+		}
+		let evicted = history.pasteSaved(historyClip)
+		guard writeIndex(of: .history, rollBack: { history = oldHistory }) else {
+			if isNew { historyStore.removeBlobs(ofClipIDs: [historyClip.id]) }
+			return false
+		}
+		removeBlobs(of: evicted, from: .history)
+		return true
+	}
+
 	func move(_ id: Clip.ID, before destination: Clip.ID?, in list: ClipList) {
 		let oldHistory = history
 		let oldSaved = saved
@@ -174,15 +197,15 @@ final class AppController {
 		picker.listsDidChange()
 	}
 
+	/// The clipboard follows the first history clip. Changes of the saved list never touch it.
 	/// Read the new first clip before committing, so an unreadable clip cannot leave a
 	/// successful arrangement pointing at clipboard content from the old first row.
 	private func persistArrangement(in list: ClipList, oldHistory: ClipHistory, oldSaved: SavedClips) -> Bool {
-		let previousTop = list == .history ? oldHistory.clips.first?.id : oldSaved.clips.first?.id
-		let newTop = clips(in: list).first
+		let newTop = history.clips.first
 		let clipboardItems: [RawItem]?
 		do {
-			clipboardItems = previousTop != newTop?.id
-				? try newTop.map { try store(for: list).readItems(of: $0) } ?? []
+			clipboardItems = oldHistory.clips.first?.id != newTop?.id
+				? try newTop.map { try historyStore.readItems(of: $0) } ?? []
 				: nil
 		} catch {
 			history = oldHistory
@@ -190,15 +213,12 @@ final class AppController {
 			Alerts.showError("Couldn't read the new first clip. The list was left unchanged.", error: error)
 			return false
 		}
-		guard writeIndex(of: list) else {
+		guard writeIndex(of: list, rollBack: {
 			history = oldHistory
 			saved = oldSaved
-			return false
-		}
+		}) else { return false }
 		if let clipboardItems {
-			Paster.write(clipboardItems, to: .general)
-			monitor.acknowledgeOwnWrite()
-			UserDefaults.standard.set(newTop?.contentHash, forKey: DefaultsKey.lastClipboardHash)
+			writeClipboard(clipboardItems)
 		}
 		return true
 	}
@@ -227,24 +247,37 @@ final class AppController {
 	/// Saves a copy of the clip at `index`, or unsaves it if a clip with the same content is already saved.
 	func toggleSaved(clipAt index: Int, in list: ClipList) {
 		let clip = clips(in: list)[index]
-		if let unsaved = saved.delete(contentHash: clip.contentHash) {
-			removeBlobs(of: [unsaved], from: .saved)
-		} else {
-			// A copy with its own ID and blobs, so deleting or evicting the history clip doesn't affect it.
-			var copy = clip
-			copy.id = UUID()
-			do {
-				try store(for: list).copyBlobs(of: clip, to: savedStore, as: copy.id)
-			} catch {
-				savedStore.removeBlobs(ofClipIDs: [copy.id])
-				Alerts.showError("Couldn't save the clip.", error: error)
-				return
-			}
-			let inserted = saved.save(copy)
-			assert(inserted, "the clip was checked to be unsaved above")
+		if let savedIndex = saved.index(ofContentHash: clip.contentHash) {
+			delete(clipAt: savedIndex, in: .saved)
+			return
 		}
-		writeIndex(of: .saved)
+		let savedClip: Clip
+		do {
+			savedClip = try copy(clip, from: list, to: .saved)
+		} catch {
+			Alerts.showError("Couldn't save the clip.", error: error)
+			return
+		}
+		let oldSaved = saved
+		let inserted = saved.save(savedClip)
+		assert(inserted, "the clip was checked to be unsaved above")
+		if !persistArrangement(in: .saved, oldHistory: history, oldSaved: oldSaved) {
+			savedStore.removeBlobs(ofClipIDs: [savedClip.id])
+		}
 		picker.listsDidChange()
+	}
+
+	/// A copy with its own ID and blobs, so deleting or evicting the clip in one list doesn't affect the other.
+	private func copy(_ clip: Clip, from list: ClipList, to other: ClipList) throws -> Clip {
+		var copy = clip
+		copy.id = UUID()
+		do {
+			try store(for: list).copyBlobs(of: clip, to: store(for: other), as: copy.id)
+		} catch {
+			store(for: other).removeBlobs(ofClipIDs: [copy.id])
+			throw error
+		}
+		return copy
 	}
 
 	// MARK: - Settings and menu
@@ -263,22 +296,33 @@ final class AppController {
 	func confirmClearHistory() {
 		let confirmed = Alerts.confirm(
 			title: "Clear the clip history?",
-			message: "All \(history.clips.count) clips will be deleted. Saved clips are kept. This can't be undone.",
+			message: "All \(history.clips.count) clips will be deleted and the clipboard will be emptied. Saved clips are kept. This can't be undone.",
 			confirmTitle: "Clear History"
 		)
 		guard confirmed else { return }
+		let oldHistory = history
 		let removed = history.removeAll()
-		removeBlobs(of: removed, from: .history)
-		writeIndex(of: .history)
+		if persistArrangement(in: .history, oldHistory: oldHistory, oldSaved: saved) {
+			removeBlobs(of: removed, from: .history)
+		}
 		picker.listsDidChange()
 	}
 
 	// MARK: - Private
 
+	/// Writes to the clipboard without recording it as a new copy, now or at the next launch.
+	private func writeClipboard(_ items: [RawItem]) {
+		Paster.write(items, to: .general)
+		monitor.acknowledgeOwnWrite()
+		// Read back, because macOS can return the types in another order than they were written, which changes the hash.
+		let written = PasteboardCodec.capture(from: .general, date: .now)
+		UserDefaults.standard.set(written?.clip.contentHash, forKey: DefaultsKey.lastClipboardHash)
+	}
+
 	private func ingest(_ captured: CapturedClip, atLaunch: Bool) {
 		let clip = captured.clip
-		// Row zero is no longer a proxy for the clipboard after manual arrangement.
-		// An unchanged clipboard must not insert a duplicate or reset the remembered row on restart.
+		// An unchanged clipboard must not insert a duplicate or reset the remembered row on restart. Comparing with the
+		// first clip isn't enough: after a plain-text paste, the clipboard has only its text.
 		if atLaunch, UserDefaults.standard.string(forKey: DefaultsKey.lastClipboardHash) == clip.contentHash {
 			return
 		}
@@ -297,11 +341,11 @@ final class AppController {
 			logger.debug("Skipped duplicate copy")
 			historyStore.removeBlobs(ofClipIDs: [clip.id])
 		case .inserted(let evicted):
-			removeBlobs(of: evicted, from: .history)
 			guard writeIndex(of: .history) else {
 				picker.listsDidChange()
 				return
 			}
+			removeBlobs(of: evicted, from: .history)
 		}
 		UserDefaults.standard.set(clip.contentHash, forKey: DefaultsKey.lastClipboardHash)
 		picker.listsDidChange()
@@ -313,7 +357,12 @@ final class AppController {
 			history = ClipHistory(clips: index.clips, stickyRow: index.stickyRow)
 		}
 		guard loaded else { return false }
-		removeBlobs(of: history.setCapacity(capacity), from: .history)
+		let evicted = history.setCapacity(capacity)
+		if !evicted.isEmpty {
+			// If saving fails, the index on disk still lists the evicted clips, so no files are removed.
+			guard writeIndex(of: .history) else { return true }
+			removeBlobs(of: evicted, from: .history)
+		}
 		historyStore.removeOrphanBlobs(keeping: Set(history.clips.map(\.id)))
 		return true
 	}
@@ -367,8 +416,9 @@ final class AppController {
 		images(for: list).forget(clipIDs: clips.map(\.id))
 	}
 
+	/// `rollBack` runs before the alert, because the alert redraws an open picker, which still has the old rows.
 	@discardableResult
-	private func writeIndex(of list: ClipList) -> Bool {
+	private func writeIndex(of list: ClipList, rollBack: () -> Void = {}) -> Bool {
 		do {
 			switch list {
 			case .history: try historyStore.saveIndex(ClipIndex(history: history))
@@ -376,6 +426,7 @@ final class AppController {
 			}
 			return true
 		} catch {
+			rollBack()
 			Alerts.showError(list == .history ? "Couldn't save the clip history." : "Couldn't store the saved clips.", error: error)
 			return false
 		}

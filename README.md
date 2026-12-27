@@ -9,7 +9,7 @@
   copy several things, then paste them back one by one, in the order you copied them.
 </p>
 
-<p align="center"><b>Coded 100% by Claude.</b></p>
+<p align="center"><b>Coded by Claude. Additional development by Codex.</b></p>
 
 <p align="center">
   <img src="docs/demo.gif" width="800" alt="A name, an email address, a phone number and a street address are copied one by one from a message, then pasted in the same order into one row of a spreadsheet with Control-Command-V and Return">
@@ -23,7 +23,7 @@ Say you need to move a name, an email address, a phone number and a street addre
 2. Press ⌃⌘V again. Pasteup remembers that you pasted from row 4 and highlights row 4 again, which now holds the email address. Press ↩.
 3. Do the same for the phone number and the address.
 
-After the first paste, every next clip is just ⌃⌘V, ↩. As soon as you copy something new, the picker goes back to highlighting the newest clip at the top.
+After the first paste, every next clip is just ⌃⌘V, ↩. As soon as you copy something new or paste a saved clip, the picker goes back to highlighting the clip at the top.
 
 The screenshot below shows this after two pastes: the name and the email address are on top, and the phone number is highlighted as the next one up.
 
@@ -35,13 +35,13 @@ The screenshot below shows this after two pastes: the name and the email address
 
 - **Menu bar only.** No Dock icon. The picker opens in the middle of the active screen, and the paste goes to the app you were working in.
 - **Keyboard first.** ↑ ↓ to move, ↩ to paste, ⇧↩ to paste as plain text, ⌘S to save or unsave a clip, ⌘⌫ to delete a clip, ← → to switch between History and Saved, type to filter, esc to clear the filter or close. Double-clicking a row also pastes.
-- **Saved clips.** Click the bookmark on a clip (it shows when you point at the row or select it), or press ⌘S, to keep a copy in the Saved list. Saved clips stay until you unsave them: the history size, deleting and Clear History don't touch them. Each clip is saved only once, and a clip in the history shows a filled bookmark when the same content is saved. Pasting from Saved follows the same remembered-row rule as the history. The picker always opens on History.
+- **Saved clips.** Click the bookmark on a clip (it shows when you point at the row or select it), or press ⌘S, to keep a copy in the Saved list. Saved clips stay until you unsave them: the history size, deleting and Clear History don't touch them. Each clip is saved only once, and a clip in the history shows a filled bookmark when the same content is saved. Pasting from Saved follows the same remembered-row rule as the history, and also puts the clip first in History, where the highlight goes back to the top. The picker always opens on History.
 
   <p align="center">
     <img src="docs/saved.png" width="672" alt="The Saved tab of the picker with three saved clips: a reply, an address and a link">
   </p>
 
-- **Arrange either list.** Drag a row to the insertion line to reorder it; pause near the top or bottom of the list to scroll. Order is saved across restarts, and the moved clip stays selected and becomes the remembered row. If arranging or deleting changes the first clip in either list, the clipboard updates to that clip without pasting; removing the last clip clears it. Pasting still moves a clip to the top and remembers its former row. Drag outside the picker until the red “Release to delete” badge appears, then release to delete from History or unsave from Saved; the other list’s copy stays intact. Return inside to cancel deletion, or press Escape to cancel the entire drag. The search field, tabs and footer are inside the picker and never count as deletion targets. While filtering, clear the filter to reorder; dragging outside to delete still works.
+- **Arrange either list.** Drag a row to the insertion line to reorder it; pause near the top or bottom of the list to scroll. Order is saved across restarts, and the moved clip stays selected and becomes the remembered row. If arranging or deleting changes the first clip in History, the clipboard updates to that clip without pasting; removing the last clip or clearing the history empties it. Changes in Saved never touch the clipboard. Pasting still moves a clip to the top and remembers its former row. Drag outside the picker until the red “Release to delete” badge appears, then release to delete from History or unsave from Saved; the other list’s copy stays intact. Return inside to cancel deletion, or press Escape to cancel the entire drag. The search field, tabs and footer are inside the picker and never count as deletion targets. While filtering, clear the filter to reorder; dragging outside to delete still works.
 
   <p align="center">
     <img src="docs/arrange.gif" width="800" alt="A clip is dragged from the first to the fourth row of the picker. Then another clip is dragged out of the picker, where a red Release to delete badge appears, and is deleted">
@@ -84,7 +84,13 @@ The build is ad-hoc signed by default. macOS ties the Accessibility permission t
 
 ## Credits
 
-Coded 100% by Claude (Anthropic), in Claude Code. Idea, direction and testing by [Fran Hrženjak](https://changeset.hr). The hotkey uses [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts) by Sindre Sorhus.
+<table align="center">
+  <tr><td align="right">Idea and direction</td><td><b><a href="https://changeset.hr">Fran Hrženjak</a></b></td></tr>
+  <tr><td align="right">Code</td><td><b>Claude</b> (Anthropic), in Claude Code</td></tr>
+  <tr><td align="right">Additional development</td><td><b>Codex</b> (OpenAI)</td></tr>
+  <tr><td align="right">Testing</td><td><b>Fran Hrženjak</b></td></tr>
+  <tr><td align="right">Hotkey</td><td><b><a href="https://github.com/sindresorhus/KeyboardShortcuts">KeyboardShortcuts</a></b> by Sindre Sorhus</td></tr>
+</table>
 
 ## License
 
