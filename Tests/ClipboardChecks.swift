@@ -36,8 +36,15 @@ extension NSPasteboard {
 		precondition(NSPasteboard.general.name == standIn.name)
 	}
 
-	/// With formatting, so a plain-text paste differs.
+	/// With formatting, so a plain-text paste differs. The text "rich" is copied like in TextEdit: macOS gives these
+	/// types back in another order after Pasteup has written them.
 	func copy(_ text: String) {
+		if text == "rich" {
+			declareTypes([.rtf, .string], owner: nil)
+			setData(Data(#"{\rtf1\ansi \b rich}"#.utf8), forType: .rtf)
+			setString(text, forType: .string)
+			return
+		}
 		clearContents()
 		setString(text, forType: .string)
 		setString("<b>\(text)</b>", forType: .html)
@@ -84,6 +91,7 @@ enum ClipboardChecks {
 		try checkHistory()
 		try checkSaved()
 		try checkPastingSaved()
+		try checkRelaunching()
 
 		guard failures == 0 else {
 			print("\(failures) clipboard checks failed")
@@ -199,6 +207,24 @@ enum ClipboardChecks {
 		controller.paste(clipAt: 1, in: .saved, plainText: false)
 		try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blobs)
 		expect(controller, "paste from Saved, can't be added to History", history: ["other", "delta"], errors: 1)
+	}
+
+	/// A relaunch with an unchanged clipboard must not record it as a new copy.
+	static func checkRelaunching() throws {
+		let changes: [(name: String, change: (AppController) -> Void, history: [String])] = [
+			("delete the first clip", { $0.delete(clipAt: 0, in: .history) }, ["rich", "alpha"]),
+			("move to the top", { $0.move($0.history.clips[1].id, before: $0.history.clips[0].id, in: .history) }, ["rich", "other", "alpha"]),
+			("paste", { $0.paste(clipAt: 1, in: .history, plainText: false) }, ["rich", "other", "alpha"]),
+			("paste as plain text", { $0.paste(clipAt: 1, in: .history, plainText: true) }, ["rich", "other", "alpha"]),
+			("clear the history", { $0.confirmClearHistory() }, []),
+		]
+		for (name, change, expected) in changes {
+			change(try start(history: ["other", "rich", "alpha"]))
+			let relaunched = AppController()
+			relaunched.start()
+			let texts = relaunched.history.clips.map { $0.preview.text ?? "" }
+			check(texts == expected, "\(name), then relaunch: History is \(texts), expected \(expected)")
+		}
 	}
 
 	static func blobsFolder(of store: ClipStore) -> URL {

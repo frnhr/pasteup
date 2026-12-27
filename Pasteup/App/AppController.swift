@@ -144,12 +144,7 @@ final class AppController {
 
 		picker.close()
 		if list == .saved, !putFirstInHistory(clip) { return }
-		Paster.write(items, to: .general)
-		monitor.acknowledgeOwnWrite()
-		// Track the actual written content (plain-text paste can have a different hash).
-		if let written = PasteboardCodec.capture(from: .general, date: .now) {
-			UserDefaults.standard.set(written.clip.contentHash, forKey: DefaultsKey.lastClipboardHash)
-		}
+		writeClipboard(items)
 		switch list {
 		case .history: history.paste(at: index)
 		case .saved: saved.paste(at: index)
@@ -221,9 +216,7 @@ final class AppController {
 			saved = oldSaved
 		}) else { return false }
 		if let clipboardItems {
-			Paster.write(clipboardItems, to: .general)
-			monitor.acknowledgeOwnWrite()
-			UserDefaults.standard.set(newTop?.contentHash, forKey: DefaultsKey.lastClipboardHash)
+			writeClipboard(clipboardItems)
 		}
 		return true
 	}
@@ -315,10 +308,19 @@ final class AppController {
 
 	// MARK: - Private
 
+	/// Writes to the clipboard without recording it as a new copy, now or at the next launch.
+	private func writeClipboard(_ items: [RawItem]) {
+		Paster.write(items, to: .general)
+		monitor.acknowledgeOwnWrite()
+		// Read back, because macOS can return the types in another order than they were written, which changes the hash.
+		let written = PasteboardCodec.capture(from: .general, date: .now)
+		UserDefaults.standard.set(written?.clip.contentHash, forKey: DefaultsKey.lastClipboardHash)
+	}
+
 	private func ingest(_ captured: CapturedClip, atLaunch: Bool) {
 		let clip = captured.clip
-		// Row zero is no longer a proxy for the clipboard after manual arrangement.
-		// An unchanged clipboard must not insert a duplicate or reset the remembered row on restart.
+		// An unchanged clipboard must not insert a duplicate or reset the remembered row on restart. Comparing with the
+		// first clip isn't enough: after a plain-text paste, the clipboard has only its text.
 		if atLaunch, UserDefaults.standard.string(forKey: DefaultsKey.lastClipboardHash) == clip.contentHash {
 			return
 		}
