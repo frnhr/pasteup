@@ -9,6 +9,8 @@ public struct ClipHistory: Sendable {
 	/// A copy identical to the top clip within this many seconds of the previous copy is skipped.
 	public static let duplicateWindow: TimeInterval = 2
 	public static let defaultCapacity = 50
+	/// The capacities the user can choose.
+	public static let capacityRange = 1...1000
 
 	public enum CaptureResult: Equatable, Sendable {
 		case inserted(evicted: [Clip])
@@ -92,6 +94,12 @@ public struct ClipHistory: Sendable {
 		let clip = clips.remove(at: index)
 		stickyRow = clampedRow(stickyRow)
 		return clip
+	}
+
+	/// The capacity for a stored preference: the default if it's missing or out of range.
+	public static func capacity(stored: Int?) -> Int {
+		guard let stored, capacityRange.contains(stored) else { return defaultCapacity }
+		return stored
 	}
 
 	/// Returns the clips evicted by a smaller capacity.

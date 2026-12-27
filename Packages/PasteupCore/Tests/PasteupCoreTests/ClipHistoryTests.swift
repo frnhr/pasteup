@@ -164,6 +164,14 @@ struct CapacityTests {
 		#expect(history.stickyRow == 1)
 	}
 
+	@Test("A missing or out-of-range stored capacity becomes the default", arguments: [
+		(nil, 50), (-1, 50), (0, 50), (1001, 50),
+		(1, 1), (250, 250), (1000, 1000),
+	] as [(Int?, Int)])
+	func storedCapacity(stored: Int?, expected: Int) {
+		#expect(ClipHistory.capacity(stored: stored) == expected)
+	}
+
 	@Test("Remove all empties the history and resets the sticky row")
 	func removeAll() {
 		var history = ClipHistory.copied(["A", "B", "C"])

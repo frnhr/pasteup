@@ -24,7 +24,7 @@ final class AppController {
 		static let lastClipboardHash = "lastClipboardHash"
 	}
 
-	static let capacityRange = 1...1000
+	static let capacityRange = ClipHistory.capacityRange
 
 	private(set) var history = ClipHistory()
 	private(set) var saved = SavedClips()
@@ -39,7 +39,11 @@ final class AppController {
 
 	init() {
 		let storedCapacity = UserDefaults.standard.object(forKey: DefaultsKey.capacity) as? Int
-		capacity = storedCapacity ?? ClipHistory.defaultCapacity
+		let usableCapacity = ClipHistory.capacity(stored: storedCapacity)
+		if let storedCapacity, storedCapacity != usableCapacity {
+			logger.warning("The stored history size \(storedCapacity) is out of range, using \(usableCapacity)")
+		}
+		capacity = usableCapacity
 		historyStore = ClipStore(directory: ClipStore.historyDirectory, indexName: "history.json")
 		savedStore = ClipStore(directory: ClipStore.savedDirectory, indexName: "saved.json")
 		historyImages = ImageCache(store: historyStore)
