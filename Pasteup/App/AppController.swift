@@ -339,11 +339,11 @@ final class AppController {
 			logger.debug("Skipped duplicate copy")
 			historyStore.removeBlobs(ofClipIDs: [clip.id])
 		case .inserted(let evicted):
-			removeBlobs(of: evicted, from: .history)
 			guard writeIndex(of: .history) else {
 				picker.listsDidChange()
 				return
 			}
+			removeBlobs(of: evicted, from: .history)
 		}
 		UserDefaults.standard.set(clip.contentHash, forKey: DefaultsKey.lastClipboardHash)
 		picker.listsDidChange()

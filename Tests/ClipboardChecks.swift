@@ -91,6 +91,7 @@ enum ClipboardChecks {
 		try checkHistory()
 		try checkSaved()
 		try checkPastingSaved()
+		try checkCopying()
 		try checkRelaunching()
 
 		guard failures == 0 else {
@@ -207,6 +208,19 @@ enum ClipboardChecks {
 		controller.paste(clipAt: 1, in: .saved, plainText: false)
 		try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blobs)
 		expect(controller, "paste from Saved, can't be added to History", history: ["other", "delta"], errors: 1)
+	}
+
+	static func checkCopying() throws {
+		let controller = try start()
+		controller.setCapacity(history.count)
+		try withUnwritableIndex(of: historyStore) {
+			NSPasteboard.general.copy("new")
+			RunLoop.current.run(until: .now + 2 * ClipboardMonitor.pollInterval)
+		}
+		check(Alerts.errors.count == 1, "copy, full History, unwritable index: errors \(Alerts.errors), expected 1")
+		let files = try fileManager.contentsOfDirectory(atPath: blobsFolder(of: historyStore).path)
+		let stored = try historyStore.loadIndex()!.clips.map(\.id.uuidString)
+		check(Set(stored).isSubset(of: files), "copy, full History, unwritable index: a clip in the stored index lost its files")
 	}
 
 	/// A relaunch with an unchanged clipboard must not record it as a new copy.
