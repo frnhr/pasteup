@@ -26,6 +26,7 @@ The existing versions have no published releases or tags yet; do not invent rele
 
 - Crash at launch when the stored history size was below 1. An invalid size now becomes the default, 50.
 - Clips that couldn't be pasted could show up after the history was shortened at launch.
+- Crash when deleting a clip while the list can't be saved. An error shows and the clip stays.
 
 ## 0.2.1 - 2026-11-01
 

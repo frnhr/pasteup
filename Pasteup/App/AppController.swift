@@ -194,11 +194,10 @@ final class AppController {
 			Alerts.showError("Couldn't read the new first clip. The list was left unchanged.", error: error)
 			return false
 		}
-		guard writeIndex(of: list) else {
+		guard writeIndex(of: list, rollBack: {
 			history = oldHistory
 			saved = oldSaved
-			return false
-		}
+		}) else { return false }
 		if let clipboardItems {
 			Paster.write(clipboardItems, to: .general)
 			monitor.acknowledgeOwnWrite()
@@ -381,8 +380,9 @@ final class AppController {
 		images(for: list).forget(clipIDs: clips.map(\.id))
 	}
 
+	/// `rollBack` runs before the alert, because the alert redraws an open picker, which still has the old rows.
 	@discardableResult
-	private func writeIndex(of list: ClipList) -> Bool {
+	private func writeIndex(of list: ClipList, rollBack: () -> Void = {}) -> Bool {
 		do {
 			switch list {
 			case .history: try historyStore.saveIndex(ClipIndex(history: history))
@@ -390,6 +390,7 @@ final class AppController {
 			}
 			return true
 		} catch {
+			rollBack()
 			Alerts.showError(list == .history ? "Couldn't save the clip history." : "Couldn't store the saved clips.", error: error)
 			return false
 		}

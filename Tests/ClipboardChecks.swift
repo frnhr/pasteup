@@ -8,8 +8,12 @@ import PasteupCore
 /// Records the errors instead of showing them.
 enum Alerts {
 	static var errors: [String] = []
+	static var onError: () -> Void = {}
 
-	static func showError(_ message: String, error: Error) { errors.append(message) }
+	static func showError(_ message: String, error: Error) {
+		errors.append(message)
+		onError()
+	}
 	static func confirm(title: String, message: String, confirmTitle: String) -> Bool { true }
 	static func showAccessibilityNeeded() {}
 }
@@ -178,6 +182,11 @@ enum ClipboardChecks {
 		NSPasteboard.general.copy(history[0])
 		let controller = AppController()
 		Alerts.errors = []
+		// The real alert redraws the open picker. It crashes if the list is shorter than the rows it shows.
+		Alerts.onError = { [weak controller] in
+			check(controller?.saved.clips.count == saved.count && controller?.history.clips.count == history.count,
+				"the list wasn't restored before the error was shown")
+		}
 		controller.start()
 		changeCountAtStart = NSPasteboard.general.changeCount
 		return controller
