@@ -9,7 +9,7 @@
   copy several things, then paste them back one by one, in the order you copied them.
 </p>
 
-<p align="center"><b>Coded 100% by Claude.</b></p>
+<p align="center"><b>Coded by Claude. Additional development by Codex.</b></p>
 
 <p align="center">
   <img src="docs/demo.gif" width="800" alt="A name, an email address, a phone number and a street address are copied one by one from a message, then pasted in the same order into one row of a spreadsheet with Control-Command-V and Return">
@@ -84,7 +84,13 @@ The build is ad-hoc signed by default. macOS ties the Accessibility permission t
 
 ## Credits
 
-Coded 100% by Claude (Anthropic), in Claude Code. Idea, direction and testing by [Fran Hrženjak](https://changeset.hr). The hotkey uses [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts) by Sindre Sorhus.
+<table align="center">
+  <tr><td align="right">Idea and direction</td><td><b><a href="https://changeset.hr">Fran Hrženjak</a></b></td></tr>
+  <tr><td align="right">Code</td><td><b>Claude</b> (Anthropic), in Claude Code</td></tr>
+  <tr><td align="right">Additional development</td><td><b>Codex</b> (OpenAI)</td></tr>
+  <tr><td align="right">Testing</td><td><b>Fran Hrženjak</b></td></tr>
+  <tr><td align="right">Hotkey</td><td><b><a href="https://github.com/sindresorhus/KeyboardShortcuts">KeyboardShortcuts</a></b> by Sindre Sorhus</td></tr>
+</table>
 
 ## License
 
