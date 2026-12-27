@@ -317,7 +317,12 @@ final class AppController {
 			history = ClipHistory(clips: index.clips, stickyRow: index.stickyRow)
 		}
 		guard loaded else { return false }
-		removeBlobs(of: history.setCapacity(capacity), from: .history)
+		let evicted = history.setCapacity(capacity)
+		if !evicted.isEmpty {
+			// If saving fails, the index on disk still lists the evicted clips, so no files are removed.
+			guard writeIndex(of: .history) else { return true }
+			removeBlobs(of: evicted, from: .history)
+		}
 		historyStore.removeOrphanBlobs(keeping: Set(history.clips.map(\.id)))
 		return true
 	}
