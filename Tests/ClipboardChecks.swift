@@ -18,8 +18,10 @@ enum Alerts {
 	static func showAccessibilityNeeded() {}
 }
 
-/// Shadows the system function, so starting the controller doesn't ask for the permission.
-func AXIsProcessTrusted() -> Bool { true }
+/// These shadow the system functions. Without the permission, pasting never presses ⌘V in the app you're working in, and
+/// nothing asks for it.
+func AXIsProcessTrusted() -> Bool { false }
+func AXIsProcessTrustedWithOptions(_ options: CFDictionary?) -> Bool { false }
 
 extension NSPasteboard {
 	private static let standIn = NSPasteboard.withUniqueName()
@@ -34,9 +36,11 @@ extension NSPasteboard {
 		precondition(NSPasteboard.general.name == standIn.name)
 	}
 
+	/// With formatting, so a plain-text paste differs.
 	func copy(_ text: String) {
 		clearContents()
 		setString(text, forType: .string)
+		setString("<b>\(text)</b>", forType: .html)
 	}
 }
 
@@ -79,6 +83,7 @@ enum ClipboardChecks {
 
 		try checkHistory()
 		try checkSaved()
+		try checkPastingSaved()
 
 		guard failures == 0 else {
 			print("\(failures) clipboard checks failed")
@@ -160,6 +165,42 @@ enum ClipboardChecks {
 		expect(controller, "save, unwritable index", errors: 1)
 	}
 
+	/// The pasted clip also goes to the top of the history.
+	static func checkPastingSaved() throws {
+		for plainText in [false, true] {
+			let name = plainText ? "paste from Saved as plain text" : "paste from Saved"
+			var controller = try start(stickyRow: 3)
+			controller.paste(clipAt: 1, in: .saved, plainText: plainText)
+			expect(controller, "\(name), also in History", history: ["bravo", "other", "delta", "alpha", "charlie"],
+				saved: ["bravo", "alpha", "charlie"], written: true, plainText: plainText)
+			check(controller.initialSelection(in: .history) == 0, "\(name): History isn't back at its first row")
+
+			controller = try start(history: ["other", "delta"])
+			controller.paste(clipAt: 1, in: .saved, plainText: plainText)
+			expect(controller, "\(name), not in History", history: ["bravo", "other", "delta"],
+				saved: ["bravo", "alpha", "charlie"], written: true, plainText: plainText)
+			check(Set(controller.history.clips.map(\.id)).isDisjoint(with: controller.saved.clips.map(\.id)),
+				"\(name): the lists share a clip, so deleting it from one would break the other")
+		}
+
+		var controller = try start(history: ["other", "delta"])
+		controller.setCapacity(2)
+		controller.paste(clipAt: 0, in: .saved, plainText: false)
+		expect(controller, "paste from Saved, full History", history: ["alpha", "other"], written: true)
+
+		controller = try start(history: ["other", "delta"])
+		controller.setCapacity(2)
+		try withUnwritableIndex(of: historyStore) { controller.paste(clipAt: 1, in: .saved, plainText: false) }
+		expect(controller, "paste from Saved, unwritable History index", history: ["other", "delta"], errors: 1)
+
+		controller = try start(history: ["other", "delta"])
+		let blobs = blobsFolder(of: historyStore).path
+		try fileManager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: blobs)
+		controller.paste(clipAt: 1, in: .saved, plainText: false)
+		try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blobs)
+		expect(controller, "paste from Saved, can't be added to History", history: ["other", "delta"], errors: 1)
+	}
+
 	static func blobsFolder(of store: ClipStore) -> URL {
 		store.directory.appending(path: "blobs", directoryHint: .isDirectory)
 	}
@@ -172,12 +213,12 @@ enum ClipboardChecks {
 	}
 
 	/// A controller with these clips and the first history clip on the clipboard.
-	static func start(history: [String] = history, saved: [String] = saved) throws -> AppController {
+	static func start(history: [String] = history, saved: [String] = saved, stickyRow: Int = 0) throws -> AppController {
 		if fileManager.fileExists(atPath: ClipStore.historyDirectory.path) {
 			try fileManager.removeItem(at: ClipStore.historyDirectory)
 		}
-		UserDefaults.standard.removeObject(forKey: "lastClipboardHash")
-		try historyStore.saveIndex(ClipIndex(history: ClipHistory(clips: store(history, in: historyStore))))
+		for key in ["lastClipboardHash", "historyCapacity"] { UserDefaults.standard.removeObject(forKey: key) }
+		try historyStore.saveIndex(ClipIndex(history: ClipHistory(clips: store(history, in: historyStore), stickyRow: stickyRow)))
 		try savedStore.saveIndex(ClipIndex(saved: SavedClips(clips: store(saved, in: savedStore))))
 		NSPasteboard.general.copy(history[0])
 		let controller = AppController()
@@ -204,10 +245,11 @@ enum ClipboardChecks {
 		}
 	}
 
-	/// The clipboard always matches the first history clip. `written` is false if it must not even be written again.
+	/// The clipboard always matches the first history clip, or its text after a plain-text paste.
+	/// `written` is false if it must not even be written again.
 	static func expect(
 		_ controller: AppController, _ name: String, history: [String] = history, saved: [String] = saved,
-		written: Bool = false, errors: Int = 0
+		written: Bool = false, plainText: Bool = false, errors: Int = 0
 	) {
 		// Longer than the monitor's poll interval: Pasteup's own write must not be recorded as a new copy.
 		if written { RunLoop.current.run(until: .now + 2 * ClipboardMonitor.pollInterval) }
@@ -225,7 +267,15 @@ enum ClipboardChecks {
 		check(text == history.first, "\(name): the clipboard is \(text ?? "empty"), expected \(history.first ?? "empty")")
 		check((NSPasteboard.general.changeCount != changeCountAtStart) == written,
 			"\(name): the clipboard was \(written ? "not written" : "written")")
-		check(UserDefaults.standard.string(forKey: "lastClipboardHash") == controller.history.clips.first?.contentHash,
+		let onClipboard = PasteboardCodec.capture(from: .general, date: .now)?.clip
+		let first = controller.history.clips.first
+		if plainText {
+			check(onClipboard?.types.contains("public.html") == false, "\(name): the clipboard has formatting")
+			check(first?.types.contains("public.html") == true, "\(name): the first History clip lost its formatting")
+		} else {
+			check(onClipboard?.contentHash == first?.contentHash, "\(name): the clipboard isn't the first History clip")
+		}
+		check(UserDefaults.standard.string(forKey: "lastClipboardHash") == onClipboard?.contentHash,
 			"\(name): the stored hash isn't the clipboard's, so the next launch would record it as a new copy")
 		check(Alerts.errors.count == errors, "\(name): errors \(Alerts.errors), expected \(errors)")
 	}

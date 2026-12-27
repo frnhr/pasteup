@@ -3,8 +3,9 @@ import Foundation
 /// The clip stack and the sticky-row rule.
 ///
 /// Sticky row: pasting the clip at row k moves it to the top and remembers k. The next time the picker
-/// opens, row k is highlighted again (now a different clip), unless a new copy happened in between,
-/// which resets the sticky row to 0. Repeated hotkey → Enter therefore pastes the history in copy order.
+/// opens, row k is highlighted again (now a different clip), unless a new copy or a paste from the saved
+/// list happened in between, which resets the sticky row to 0. Repeated hotkey → Enter therefore pastes
+/// the history in copy order.
 public struct ClipHistory: Sendable {
 	/// A copy identical to the top clip within this many seconds of the previous copy is skipped.
 	public static let duplicateWindow: TimeInterval = 2
@@ -44,6 +45,10 @@ public struct ClipHistory: Sendable {
 		clips.firstIndex { $0.id == id }
 	}
 
+	public func index(ofContentHash contentHash: String) -> Int? {
+		clips.firstIndex { $0.contentHash == contentHash }
+	}
+
 	/// A copy made by the user in another app.
 	public mutating func capture(_ clip: Clip) -> CaptureResult {
 		defer { lastCopy = CopyEvent(contentHash: clip.contentHash, date: clip.capturedAt) }
@@ -73,6 +78,13 @@ public struct ClipHistory: Sendable {
 		clips.insert(clip, at: 0)
 		stickyRow = index
 		return clip
+	}
+
+	/// A clip pasted from the saved list. Moves the clip with the same content to the top, or inserts this one if
+	/// there is none, and resets the sticky row like a new copy does. Returns the evicted clips.
+	public mutating func pasteSaved(_ clip: Clip) -> [Clip] {
+		let existing = index(ofContentHash: clip.contentHash).map { clips.remove(at: $0) }
+		return insertAtTop(existing ?? clip)
 	}
 
 	/// Moves a stable ID before another ID, or to the end for nil. Missing IDs are a no-op.

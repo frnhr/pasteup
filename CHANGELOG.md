@@ -21,6 +21,7 @@ The existing versions have no published releases or tags yet; do not invent rele
 
 - Only the first History clip affects the clipboard; changes in Saved no longer do.
 - Clearing the history also empties the clipboard.
+- Pasting from Saved also puts the clip first in History and highlights it.
 
 ### Fixed
 

@@ -143,6 +143,7 @@ final class AppController {
 		}
 
 		picker.close()
+		if list == .saved, !putFirstInHistory(clip) { return }
 		Paster.write(items, to: .general)
 		monitor.acknowledgeOwnWrite()
 		// Track the actual written content (plain-text paste can have a different hash).
@@ -164,6 +165,27 @@ final class AppController {
 			try? await Task.sleep(for: .milliseconds(50))
 			Paster.postCommandV()
 		}
+	}
+
+	/// A saved clip that's about to be pasted also becomes the first history clip, because that's the one on the clipboard.
+	/// Returns false if it failed and nothing changed.
+	private func putFirstInHistory(_ clip: Clip) -> Bool {
+		let oldHistory = history
+		let isNew = history.index(ofContentHash: clip.contentHash) == nil
+		let historyClip: Clip
+		do {
+			historyClip = isNew ? try copy(clip, from: .saved, to: .history) : clip
+		} catch {
+			Alerts.showError("Couldn't add the clip to the history, so it wasn't pasted.", error: error)
+			return false
+		}
+		let evicted = history.pasteSaved(historyClip)
+		guard writeIndex(of: .history, rollBack: { history = oldHistory }) else {
+			if isNew { historyStore.removeBlobs(ofClipIDs: [historyClip.id]) }
+			return false
+		}
+		removeBlobs(of: evicted, from: .history)
+		return true
 	}
 
 	func move(_ id: Clip.ID, before destination: Clip.ID?, in list: ClipList) {
@@ -234,23 +256,33 @@ final class AppController {
 			delete(clipAt: savedIndex, in: .saved)
 			return
 		}
-		// A copy with its own ID and blobs, so deleting or evicting the history clip doesn't affect it.
-		var copy = clip
-		copy.id = UUID()
+		let savedClip: Clip
 		do {
-			try store(for: list).copyBlobs(of: clip, to: savedStore, as: copy.id)
+			savedClip = try copy(clip, from: list, to: .saved)
 		} catch {
-			savedStore.removeBlobs(ofClipIDs: [copy.id])
 			Alerts.showError("Couldn't save the clip.", error: error)
 			return
 		}
 		let oldSaved = saved
-		let inserted = saved.save(copy)
+		let inserted = saved.save(savedClip)
 		assert(inserted, "the clip was checked to be unsaved above")
 		if !persistArrangement(in: .saved, oldHistory: history, oldSaved: oldSaved) {
-			savedStore.removeBlobs(ofClipIDs: [copy.id])
+			savedStore.removeBlobs(ofClipIDs: [savedClip.id])
 		}
 		picker.listsDidChange()
+	}
+
+	/// A copy with its own ID and blobs, so deleting or evicting the clip in one list doesn't affect the other.
+	private func copy(_ clip: Clip, from list: ClipList, to other: ClipList) throws -> Clip {
+		var copy = clip
+		copy.id = UUID()
+		do {
+			try store(for: list).copyBlobs(of: clip, to: store(for: other), as: copy.id)
+		} catch {
+			store(for: other).removeBlobs(ofClipIDs: [copy.id])
+			throw error
+		}
+		return copy
 	}
 
 	// MARK: - Settings and menu

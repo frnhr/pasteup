@@ -23,7 +23,7 @@ Say you need to move a name, an email address, a phone number and a street addre
 2. Press ⌃⌘V again. Pasteup remembers that you pasted from row 4 and highlights row 4 again, which now holds the email address. Press ↩.
 3. Do the same for the phone number and the address.
 
-After the first paste, every next clip is just ⌃⌘V, ↩. As soon as you copy something new, the picker goes back to highlighting the newest clip at the top.
+After the first paste, every next clip is just ⌃⌘V, ↩. As soon as you copy something new or paste a saved clip, the picker goes back to highlighting the clip at the top.
 
 The screenshot below shows this after two pastes: the name and the email address are on top, and the phone number is highlighted as the next one up.
 
@@ -35,7 +35,7 @@ The screenshot below shows this after two pastes: the name and the email address
 
 - **Menu bar only.** No Dock icon. The picker opens in the middle of the active screen, and the paste goes to the app you were working in.
 - **Keyboard first.** ↑ ↓ to move, ↩ to paste, ⇧↩ to paste as plain text, ⌘S to save or unsave a clip, ⌘⌫ to delete a clip, ← → to switch between History and Saved, type to filter, esc to clear the filter or close. Double-clicking a row also pastes.
-- **Saved clips.** Click the bookmark on a clip (it shows when you point at the row or select it), or press ⌘S, to keep a copy in the Saved list. Saved clips stay until you unsave them: the history size, deleting and Clear History don't touch them. Each clip is saved only once, and a clip in the history shows a filled bookmark when the same content is saved. Pasting from Saved follows the same remembered-row rule as the history. The picker always opens on History.
+- **Saved clips.** Click the bookmark on a clip (it shows when you point at the row or select it), or press ⌘S, to keep a copy in the Saved list. Saved clips stay until you unsave them: the history size, deleting and Clear History don't touch them. Each clip is saved only once, and a clip in the history shows a filled bookmark when the same content is saved. Pasting from Saved follows the same remembered-row rule as the history, and also puts the clip first in History, where the highlight goes back to the top. The picker always opens on History.
 
   <p align="center">
     <img src="docs/saved.png" width="672" alt="The Saved tab of the picker with three saved clips: a reply, an address and a link">

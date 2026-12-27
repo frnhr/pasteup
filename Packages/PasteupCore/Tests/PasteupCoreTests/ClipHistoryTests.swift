@@ -71,6 +71,47 @@ struct StickyRowTests {
 	}
 }
 
+@Suite("Pasting from the saved list")
+struct PasteSavedTests {
+	@Test("The clip goes to the top and is highlighted, also in the middle of a series of pastes")
+	func resetsStickyRow() {
+		var history = ClipHistory.copied(["A", "B", "C", "D"])
+		history.paste(at: 3)
+		#expect(history.initialSelection == 3)
+		#expect(history.pasteSaved(textClip("Saved")).isEmpty)
+		#expect(history.texts == ["Saved", "A", "D", "C", "B"])
+		#expect(history.initialSelection == 0)
+	}
+
+	@Test("Content that's already in the history moves to the top instead of being added again")
+	func existingContentMoves() {
+		var history = ClipHistory.copied(["A", "B", "C", "D"])
+		history.paste(at: 1)
+		#expect(history.texts == ["C", "D", "B", "A"])
+		let id = history.clips[3].id
+		#expect(history.pasteSaved(textClip("A")).isEmpty)
+		#expect(history.texts == ["A", "C", "D", "B"])
+		#expect(history.clips[0].id == id)
+		#expect(history.initialSelection == 0)
+	}
+
+	@Test("A full history evicts its last clip")
+	func evicts() {
+		var history = ClipHistory.copied(["A", "B", "C"])
+		_ = history.setCapacity(3)
+		#expect(history.pasteSaved(textClip("Saved")).map(\.preview.text) == ["A"])
+		#expect(history.texts == ["Saved", "C", "B"])
+		#expect(history.pasteSaved(textClip("B")).isEmpty)
+	}
+
+	@Test("Works with an empty history")
+	func emptyHistory() {
+		var history = ClipHistory()
+		#expect(history.pasteSaved(textClip("Saved")).isEmpty)
+		#expect(history.initialSelection == 0)
+	}
+}
+
 @Suite("Duplicate detection")
 struct DuplicateTests {
 	@Test("Identical copy within the window is skipped")
